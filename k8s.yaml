@@ -1,0 +1,260 @@
+# =============================================================================
+#  Kubernetes manifests — MCP Demo Stack
+#  Serviços: redis | fake-api (interno) | mcp-fake-api (exposto)
+#  Compatível com K3s / K8s 1.28+
+#  Namespace: mcp-test
+# =============================================================================
+
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mcp-test
+
+---
+# =============================================================================
+# Secrets
+# =============================================================================
+apiVersion: v1
+kind: Secret
+metadata:
+  name: mcp-secrets
+  namespace: mcp-test
+type: Opaque
+stringData:
+  APP_TOKEN:            "meu-app-token-secreto"
+  JWT_TTL:              "3600"
+  FAKE_API_JWT_SECRET:  "fake-api-jwt-secret-troque-em-producao"
+
+---
+# =============================================================================
+# Redis — PersistentVolumeClaim
+# =============================================================================
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: redis-data
+  namespace: mcp-test
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis
+  namespace: mcp-test
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: redis
+  template:
+    metadata:
+      labels:
+        app: redis
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          command: ["redis-server", "--save", "60", "1", "--loglevel", "warning"]
+          ports:
+            - containerPort: 6379
+          readinessProbe:
+            exec:
+              command: ["redis-cli", "ping"]
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            exec:
+              command: ["redis-cli", "ping"]
+            initialDelaySeconds: 15
+            periodSeconds: 30
+          volumeMounts:
+            - name: redis-data
+              mountPath: /data
+      volumes:
+        - name: redis-data
+          persistentVolumeClaim:
+            claimName: redis-data
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+  namespace: mcp-test
+spec:
+  selector:
+    app: redis
+  ports:
+    - port: 6379
+      targetPort: 6379
+
+---
+# =============================================================================
+# Fake API — REST backend simulado (acesso interno apenas)
+# =============================================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fake-api
+  namespace: mcp-test
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: fake-api
+  template:
+    metadata:
+      labels:
+        app: fake-api
+    spec:
+      containers:
+        - name: fake-api
+          image: seu-registry/mcp-test/fake-api:latest
+          ports:
+            - containerPort: 9000
+          env:
+            - name: JWT_TTL
+              valueFrom:
+                secretKeyRef:
+                  name: mcp-secrets
+                  key: JWT_TTL
+            - name: JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: mcp-secrets
+                  key: FAKE_API_JWT_SECRET
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 9000
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 9000
+            initialDelaySeconds: 20
+            periodSeconds: 30
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fake-api
+  namespace: mcp-test
+spec:
+  selector:
+    app: fake-api
+  # ClusterIP — sem exposição externa, acessível só dentro do cluster
+  type: ClusterIP
+  ports:
+    - port: 9000
+      targetPort: 9000
+
+---
+# =============================================================================
+# MCP Fake API — bridge MCP ↔ REST, gerencia JWT no Redis
+# =============================================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcp-fake-api
+  namespace: mcp-test
+spec:
+  replicas: 2   # escala horizontal — estado de sessão no Redis compartilhado
+  selector:
+    matchLabels:
+      app: mcp-fake-api
+  template:
+    metadata:
+      labels:
+        app: mcp-fake-api
+    spec:
+      containers:
+        - name: mcp-fake-api
+          image: seu-registry/mcp-test/mcp-fake-api:latest
+          ports:
+            - containerPort: 8000
+          env:
+            - name: REDIS_URL
+              value: "redis://redis.mcp-test.svc.cluster.local:6379/0"
+            - name: FAKE_API_URL
+              value: "http://fake-api.mcp-test.svc.cluster.local:9000"
+            - name: JWT_TTL
+              valueFrom:
+                secretKeyRef:
+                  name: mcp-secrets
+                  key: JWT_TTL
+            - name: APP_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: mcp-secrets
+                  key: APP_TOKEN
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 20
+            periodSeconds: 30
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp-fake-api
+  namespace: mcp-test
+spec:
+  selector:
+    app: mcp-fake-api
+  type: ClusterIP
+  ports:
+    - port: 8000
+      targetPort: 8000
+
+---
+# =============================================================================
+# Ingress — expõe apenas o mcp-fake-api externamente
+# Ajuste os hosts para seu domínio
+# =============================================================================
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: mcp-ingress
+  namespace: mcp-test
+  annotations:
+    kubernetes.io/ingress.class: nginx
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-connect-timeout: "60"
+    nginx.ingress.kubernetes.io/proxy-http-version: "1.1"
+    nginx.ingress.kubernetes.io/ssl-redirect: "false"
+    nginx.ingress.kubernetes.io/proxy-next-upstream-timeout: "0"
+    nginx.ingress.kubernetes.io/cors-expose-headers: "mcp-session-id"
+spec:
+  ingressClassName: nginx
+  rules:
+  - host: mcp-test.empresa.com
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: mcp-fake-api
+            port:
+              number: 8000

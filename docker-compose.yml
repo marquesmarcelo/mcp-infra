@@ -1,0 +1,90 @@
+version: "3.9"
+
+# =============================================================================
+#  Stack MCP Demo
+#  Serviços: redis | fake-api | mcp-fake-api
+# =============================================================================
+
+services:
+
+  # ---------------------------------------------------------------------------
+  # Redis — Auth Store (JWTs por sessão MCP)
+  # ---------------------------------------------------------------------------
+  redis:
+    image: redis:7-alpine
+    container_name: redis
+    restart: unless-stopped
+    command: redis-server --save 60 1 --loglevel warning
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - mcp-net
+
+  # ---------------------------------------------------------------------------
+  # Fake API — backend REST simulado (auth + clientes)
+  # ---------------------------------------------------------------------------
+  fake-api:
+    build:
+      context: ./fake-api
+      dockerfile: Dockerfile
+    container_name: fake-api
+    restart: unless-stopped
+    environment:
+      JWT_SECRET: ${FAKE_API_JWT_SECRET:-fake-api-jwt-secret}
+      JWT_TTL: ${JWT_TTL:-3600}
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:9000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - mcp-net
+    # Não expõe porta externamente — acesso apenas interno pela mcp-net
+    # Para debug, descomente:
+    # ports:
+    #   - "9000:9000"
+
+  # ---------------------------------------------------------------------------
+  # MCP Fake API — bridge MCP ↔ fake-api, gerencia JWT no Redis
+  # ---------------------------------------------------------------------------
+  mcp-fake-api:
+    build:
+      context: ./mcp-fake-api
+      dockerfile: Dockerfile
+    container_name: mcp-fake-api
+    restart: unless-stopped
+    environment:
+      APP_TOKEN:    ${APP_TOKEN:-meu-app-token-secreto}
+      REDIS_URL:    redis://redis:6379/0
+      FAKE_API_URL: http://fake-api:9000
+      JWT_TTL:      ${JWT_TTL:-3600}
+    depends_on:
+      redis:
+        condition: service_healthy
+      fake-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - mcp-net
+    ports:
+      - "8000:8000"
+
+# =============================================================================
+# Volumes e Redes
+# =============================================================================
+volumes:
+  redis-data:
+  gateway-data:
+
+networks:
+  mcp-net:
+    driver: bridge
