@@ -8,7 +8,7 @@ Stack com dois serviços separados: uma **Fake API REST** (backend simulado) e u
 ```
 Cliente MCP (Claude / app)
         │
-        │  Bearer: APP_TOKEN  ← protege o MCP
+        │  X-App-Token: APP_TOKEN  ← protege o MCP
         ▼
   ┌──────────────────┐
   │  mcp-fake-api    │  :8000    ← Bridge MCP ↔ REST
@@ -16,7 +16,7 @@ Cliente MCP (Claude / app)
          │     │  jwt:<session_id>
          │     ▼
          │  ┌─────────┐
-         │  │  Redis  │          ← JWT store por sessão
+         │  │  Redis  │          ← JWT store por session_id
          │  └─────────┘
          │
          │  Bearer: JWT (emitido pela fake-api)
