@@ -1,0 +1,52 @@
+# Cache e propagação de sessão entre réplicas do gateway.
+# Sem persistência de propósito: o conteúdo é reconstruível, e perder o cache
+# num restart não causa perda de dado — o estado real está no Postgres.
+apiVersion: v1
+kind: Service
+metadata:
+  name: gw-redis
+  namespace: mcp-infra
+spec:
+  selector:
+    app: gw-redis
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: 6379
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gw-redis
+  namespace: mcp-infra
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: gw-redis
+  template:
+    metadata:
+      labels:
+        app: gw-redis
+    spec:
+      containers:
+        - name: redis
+          image: redis:8-alpine
+          args: ["--save", "", "--appendonly", "no", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+          ports:
+            - name: redis
+              containerPort: 6379
+          readinessProbe:
+            exec:
+              command: ["redis-cli", "ping"]
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits:   {memory: 320Mi}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          emptyDir: {}

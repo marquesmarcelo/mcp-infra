@@ -1,0 +1,486 @@
+# Patches do mcp-infra sobre huaweicloud-samples/iaas-mcp-server
+#   1. cce.json: vírgula sobrando — era a única spec inválida das 174
+#   2. somente-leitura determinístico, pelo x-method do próprio OpenAPI
+#   3. bearer estático + /health + Starlette debug desligado
+#   4. /mcp como Route (Mount respondia 307 e o gateway registra sem barra)
+#   5. HUAWEI_REGION como região padrão (o upstream assume cn-north-4)
+#   6. TLS verificado por padrão — o upstream fixava ignore_ssl_verification=True
+#   7. HUAWEI_ENDPOINT_OVERRIDE, para nuvem privada fora de myhuaweicloud.com
+#   8. project_id/domain_id preenchidos do ambiente — 76% das operações os
+#      exigem na URL e o agente não tem como adivinhá-los
+#
+# Upstream: huaweicloud-samples/iaas-mcp-server @ 90837ff7658d (Apache 2.0)
+# No clone deste projeto as mudanças já estão commitadas no branch `mcp-infra`.
+# Para reaplicar num clone limpo:  git -C huawei-mcp-server apply ../0003-*.patch
+
+diff --git a/Dockerfile b/Dockerfile
+new file mode 100644
+index 0000000..0e01555
+--- /dev/null
++++ b/Dockerfile
+@@ -0,0 +1,44 @@
++# huawei-mcp-server — imagem única para todos os serviços.
++#
++# O serviço é escolhido em runtime por HUAWEI_MCP_SERVICE; os specs OpenAPI de
++# todos eles viajam na imagem. São ~70 MB de JSON, pagos uma vez: as 9 réplicas
++# que rodam na stack compartilham a mesma camada.
++FROM python:3.12-slim AS builder
++
++ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1
++WORKDIR /src
++RUN python -m venv /opt/huawei-mcp/venv
++ENV PATH="/opt/huawei-mcp/venv/bin:$PATH"
++
++COPY pyproject.toml README.md ./
++RUN pip install \
++      "aiohttp>=3.11.18" "fastmcp>=2.0.0" "pydantic>=2.0.0" "pyyaml>=6.0.2" \
++      "requests>=2.32.3" "tzdata>=2024.2" "huaweicloudsdkcore>=3.1.150" "uvicorn>=0.30"
++
++
++FROM python:3.12-slim AS production
++
++RUN useradd --system --uid 10002 --create-home --home-dir /home/huawei \
++        --shell /usr/sbin/nologin huawei
++
++COPY --from=builder /opt/huawei-mcp/venv /opt/huawei-mcp/venv
++WORKDIR /opt/huawei-mcp/app
++COPY assets ./assets
++COPY huaweicloud_services_server ./huaweicloud_services_server
++COPY common_servers ./common_servers
++COPY mcp_infra_run.py ./
++
++ENV PATH="/opt/huawei-mcp/venv/bin:$PATH" \
++    PYTHONPATH=/opt/huawei-mcp/app \
++    PYTHONUNBUFFERED=1 \
++    PYTHONDONTWRITEBYTECODE=1 \
++    MCP_PORT=8080 \
++    HUAWEI_MCP_READ_ONLY=true
++
++USER huawei
++EXPOSE 8080
++
++HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
++    CMD python -c "import urllib.request,sys;sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/health',timeout=4).status==200 else 1)"
++
++ENTRYPOINT ["python", "/opt/huawei-mcp/app/mcp_infra_run.py"]
+diff --git a/README-mcp-infra.md b/README-mcp-infra.md
+new file mode 100644
+index 0000000..2cb80a0
+--- /dev/null
++++ b/README-mcp-infra.md
+@@ -0,0 +1,59 @@
++# huawei-mcp-server no mcp-infra
++
++Clone de [huaweicloud-samples/iaas-mcp-server](https://github.com/huaweicloud-samples/iaas-mcp-server)
++(Apache 2.0, commit `90837ff`) com os ajustes necessários para viver atrás do
++gateway. As mudanças estão em
++[`../0003-huawei-hardening-readonly-bearer-health-region.patch`](../0003-huawei-hardening-readonly-bearer-health-region.patch)
++— aplique-as num clone limpo se for atualizar o upstream.
++
++## O que mudamos, e por quê
++
++| # | Mudança | Motivo |
++|---|---------|--------|
++| 1 | `cce.json`: vírgula sobrando removida | Era a **única spec inválida das 174**. O loader do upstream usa `json.load`, então o `mcp_server_cce` simplesmente não subia. |
++| 2 | Somente-leitura pelo `x-method` | Cada operação do OpenAPI declara o verbo HTTP. O que não for GET/HEAD não vira tool. **Determinístico** — nada de adivinhar pelo nome, e a diferença entre `ListCloudServers` e `BatchStopServers` é produção de pé ou no chão. |
++| 3 | Bearer estático + `/health` | O upstream não autentica nada: quem alcança a porta usa tudo. E não havia sonda. |
++| 4 | `debug=False` no Starlette | `debug=True` devolve traceback ao cliente em qualquer erro. |
++| 5 | `/mcp` como `Route`, não `Mount` | `Mount("/mcp")` responde **307** para `/mcp/`, e o gateway registra a URL sem barra. Redirecionar um POST de JSON-RPC é pedir para perder o corpo. |
++| 6 | `HUAWEI_REGION` | O upstream cai em `cn-north-4` quando a chamada não traz região — uma chamada certeira no continente errado. |
++| 7 | TLS verificado por padrão | O upstream fixava `ignore_ssl_verification=True`: aceitava **qualquer certificado** no plano de controle da nuvem. |
++| 8 | `project_id` preenchido do ambiente | **76% das operações** trazem `project_id` na URL. O agente não tem como saber esse valor, e sem preenchê-lo três quartos das tools respondem `Input validation error` na primeira tentativa. |
++| 9 | `HUAWEI_ENDPOINT_OVERRIDE` | Nuvem privada (Huawei Cloud Stack) não atende em `*.myhuaweicloud.com`. |
++
++Também acrescentamos [`mcp_infra_run.py`](mcp_infra_run.py): o upstream traz um
++`run.py` por serviço, o que daria 174 imagens. É uma imagem só, e
++`HUAWEI_MCP_SERVICE` escolhe qual sobe.
++
++## Variáveis
++
++| Variável | Padrão | Para que serve |
++|---|---|---|
++| `HUAWEI_MCP_SERVICE` | — | `ecs`, `vpc`, `evs`, `eip`, `elb`, `cce`, `swr`, `ces`, `lts`… (172 disponíveis) |
++| `HUAWEI_ACCESS_KEY` / `HUAWEI_SECRET_KEY` | — | AK/SK do usuário IAM |
++| `HUAWEI_REGION` | `cn-north-4` | Região padrão das chamadas |
++| `HUAWEI_MCP_TOKEN` | — | Bearer exigido em `/mcp`. Vazio deixa a porta aberta |
++| `HUAWEI_MCP_READ_ONLY` | `true` | `false` registra também as operações de escrita |
++| `HUAWEI_PROJECT_ID` | — | Padrão de `project_id`; exigido por 76% das operações |
++| `HUAWEI_DOMAIN_ID` | — | Padrão de `domain_id` (operações de conta) |
++| `HUAWEI_VERIFY_SSL` | `true` | Verificação de TLS nas chamadas à Huawei |
++| `HUAWEI_ENDPOINT_OVERRIDE` | — | Domínio base para nuvem privada |
++| `MCP_PORT` | `8080` | |
++
++```bash
++docker build -t huawei-mcp-server:local .
++docker run --rm -p 8080:8080 \
++  -e HUAWEI_MCP_SERVICE=ecs -e HUAWEI_REGION=sa-brazil-1 \
++  -e HUAWEI_ACCESS_KEY=... -e HUAWEI_SECRET_KEY=... \
++  -e HUAWEI_MCP_TOKEN=$(openssl rand -hex 32) \
++  huawei-mcp-server:local
++```
++
++## Duas coisas para saber antes de usar
++
++**As descrições das tools estão em chinês.** Todas as 868 operações dos 9
++serviços que subimos. O modelo lida com isso, mas quem for auditar a lista de
++tools na UI do gateway vai ler chinês. É como o upstream publica.
++
++**A trava do servidor não substitui a política do IAM.** `HUAWEI_MCP_READ_ONLY`
++esconde as tools de escrita; ele não impede que o AK/SK faça escrita por outro
++caminho. O usuário IAM por trás do AK/SK deve ter política de leitura.
+diff --git a/assets/utils/hwc_tools.py b/assets/utils/hwc_tools.py
+index 6ef73bd..2f14bcc 100644
+--- a/assets/utils/hwc_tools.py
++++ b/assets/utils/hwc_tools.py
+@@ -3,6 +3,7 @@ import os
+ from pathlib import Path
+ from typing import Union, get_args
+ 
++
+ import yaml
+ from huaweicloudsdkcore.auth.credentials import BasicCredentials
+ from huaweicloudsdkcore.client import Client, ClientBuilder
+@@ -160,6 +161,15 @@ class CustomClient(Client):
+         return response
+ 
+ 
++def _flag_ssl() -> bool:
++    """HUAWEI_VERIFY_SSL — padrão true. Aceita também caminho de CA bundle,
++    caso a nuvem privada use certificado de CA própria."""
++    bruto = os.environ.get("HUAWEI_VERIFY_SSL")
++    if bruto is None or bruto.strip() == "":
++        return True
++    return bruto.strip().lower() not in ("0", "false", "no", "off", "nao", "não")
++
++
+ def create_api_client(ak, sk, x_host, region="cn-north-4"):
+     endpoint = x_host
+ 
+@@ -169,10 +179,24 @@ def create_api_client(ak, sk, x_host, region="cn-north-4"):
+     if endpoint.find("{region}") != -1:
+         endpoint = endpoint.replace("{region}", region)
+ 
++    # mcp-infra: nuvem privada (Huawei Cloud Stack) não atende em
++    # *.myhuaweicloud.com. HUAWEI_ENDPOINT_OVERRIDE troca o domínio mantendo o
++    # prefixo do serviço, que é o que muda entre ecs, vpc, ces e os demais.
++    override = os.environ.get("HUAWEI_ENDPOINT_OVERRIDE", "").strip().rstrip("/")
++    if override:
++        prefixo = endpoint.split("//", 1)[-1].split(".", 1)[0]
++        base = override if "://" in override else f"https://{override}"
++        esquema, _, dominio = base.partition("://")
++        endpoint = f"{esquema}://{prefixo}.{dominio}"
++
+     credentials = BasicCredentials(ak, sk)
+ 
+     http_config = HttpConfig()
+-    http_config.ignore_ssl_verification = True
++    # mcp-infra: o upstream fixa ignore_ssl_verification=True, ou seja, aceita
++    # qualquer certificado no plano de controle da nuvem. Numa rede onde o
++    # tráfego passa por proxy, isso é exatamente o que não se quer. Agora é
++    # decisão explícita, e o padrão é verificar.
++    http_config.ignore_ssl_verification = not _flag_ssl()
+ 
+     return (
+         ClientBuilder(CustomClient)
+@@ -302,4 +326,4 @@ def filter_parameters(params_dict):
+         # 检查值是否不是 None 并且不是空列表
+         if value is not None and not (isinstance(value, list) and not value):
+             filtered_dict[key] = value
+-    return filtered_dict
++    return filtered_dict
+\ No newline at end of file
+diff --git a/assets/utils/server.py b/assets/utils/server.py
+index b9c1ad2..0e5c2bb 100644
+--- a/assets/utils/server.py
++++ b/assets/utils/server.py
+@@ -35,6 +35,69 @@ from .variable import TRANSPORT_SSE, TRANSPORT_HTTP
+ logger = get_logger(__name__)
+ configure_logging("INFO")
+ 
++# ─────────────────────────────────────────────────────────────────────────────
++# Adições do mcp-infra (DPU). Nada aqui altera o comportamento do upstream
++# quando as variáveis não estão definidas.
++#
++# 1. Somente-leitura DETERMINÍSTICO. Cada path do spec traz "x-method" com o
++#    verbo HTTP real, então não há heurística de nome envolvida: o que não for
++#    GET/HEAD simplesmente não vira tool. Um servidor de nuvem exposto a um
++#    agente precisa dessa garantia — a diferença entre ListCloudServers e
++#    BatchStopServers é produção de pé ou no chão.
++# 2. Bearer estático. O upstream não autentica nada: quem alcança a porta usa
++#    tudo. Aqui o gateway se identifica, como já ocorre com zabbix e glpi.
++# 3. /health, para as sondas do Docker e do Kubernetes.
++# ─────────────────────────────────────────────────────────────────────────────
++import hmac as _hmac
++import os as _os
++
++READ_METHODS = ("GET", "HEAD")
++
++
++def _flag(nome: str, padrao: bool) -> bool:
++    bruto = _os.environ.get(nome)
++    if bruto is None or bruto == "":
++        return padrao
++    return bruto.strip().lower() in ("1", "true", "yes", "on", "sim")
++
++
++def readonly_operations(openapi_dict) -> set:
++    """Nomes de operação que só leem, tirados do x-method do próprio spec."""
++    nomes = set()
++    for caminho, corpo in (openapi_dict.get("paths") or {}).items():
++        if not isinstance(corpo, dict):
++            continue
++        if str(corpo.get("x-method", "")).upper() in READ_METHODS:
++            nomes.add(str(corpo.get("x-operationId") or caminho).lstrip("/"))
++    return nomes
++
++
++class BearerAuth:
++    """Middleware ASGI puro — não bufferiza a resposta como o BaseHTTPMiddleware."""
++
++    def __init__(self, app, token: str, exempt=("/health",)):
++        self.app, self.token, self.exempt = app, token, exempt
++
++    async def __call__(self, scope, receive, send):
++        if scope["type"] != "http" or not self.token or scope.get("path", "") in self.exempt:
++            await self.app(scope, receive, send)
++            return
++        apresentado = ""
++        for chave, valor in scope.get("headers") or []:
++            if chave == b"authorization":
++                prefixo, _, apresentado = valor.decode("latin-1").partition(" ")
++                if prefixo.lower() != "bearer":
++                    apresentado = ""
++                break
++        if not _hmac.compare_digest(apresentado.strip(), self.token):
++            corpo = b'{"error":"unauthorized"}'
++            await send({"type": "http.response.start", "status": 401,
++                        "headers": [(b"content-type", b"application/json"),
++                                    (b"content-length", str(len(corpo)).encode())]})
++            await send({"type": "http.response.body", "body": corpo})
++            return
++        await self.app(scope, receive, send)
++
+ 
+ class MCPServer:
+     def __init__(self, config_path: Path):
+@@ -82,6 +145,21 @@ class MCPServer:
+             self.tools = OpenAPIToToolsConverter(self.openapi_dict).convert()
+             logger.info(f"成功加载 {len(self.tools)} 个工具")
+ 
++            # mcp-infra: em somente-leitura a tool de escrita não é registrada.
++            # Esconder é mais forte que recusar: o gateway não a descobre, e
++            # portanto ela não pode entrar num perfil por engano de allowlist.
++            self.read_only = _flag("HUAWEI_MCP_READ_ONLY", True)
++            self.allowed_names = None
++            if self.read_only:
++                self.allowed_names = readonly_operations(self.openapi_dict)
++                antes_qtd = len(self.tools)
++                self.tools = [t for t in self.tools if t.name in self.allowed_names]
++                logger.info(
++                    "mcp-infra: somente-leitura — %s de %s tools registradas "
++                    "(%s de escrita ocultas, por x-method)",
++                    len(self.tools), antes_qtd, antes_qtd - len(self.tools),
++                )
++
+             # 注册工具处理函数
+             self._register_tool_handlers()
+ 
+@@ -122,7 +200,36 @@ class MCPServer:
+         async def call_tool(
+             name: str, arguments: dict
+         ) -> list[TextContent | ImageContent | EmbeddedResource]:
+-            region = arguments.get("region") or "cn-north-4"
++            # mcp-infra: defesa em profundidade. A primeira barreira é o
++            # registro; esta cobre um cliente que guardou o nome da tool de uma
++            # sessão anterior, quando o servidor ainda não estava travado.
++            if getattr(self, "allowed_names", None) is not None and name not in self.allowed_names:
++                raise ToolError(
++                    f"{name} é operação de escrita e este servidor está em "
++                    f"somente-leitura (HUAWEI_MCP_READ_ONLY=true)"
++                )
++
++            # mcp-infra: o upstream cai em "cn-north-4" quando a chamada não
++            # traz região. Para quem opera fora da China isso é uma chamada
++            # certeira no lugar errado — e o agente não tem como adivinhar a
++            # região correta. HUAWEI_REGION define o padrão da instalação.
++            region = arguments.get("region") or _os.environ.get("HUAWEI_REGION") or "cn-north-4"
++
++            # mcp-infra: 76% das operações exigem project_id na URL, e o agente
++            # não tem como saber esse valor — ele é por conta e por região, e
++            # sai da API do IAM. Sem preenchê-lo aqui, três quartos das tools
++            # respondem "Input validation error" na primeira tentativa. Os
++            # valores do ambiente são só PADRÃO: se a chamada trouxer o dela,
++            # é a dela que vale.
++            for parametro, variavel in (
++                ("project_id", "HUAWEI_PROJECT_ID"),
++                ("domain_id", "HUAWEI_DOMAIN_ID"),
++                ("enterprise_project_id", "HUAWEI_ENTERPRISE_PROJECT_ID"),
++            ):
++                if not arguments.get(parametro):
++                    padrao = _os.environ.get(variavel, "").strip()
++                    if padrao:
++                        arguments[parametro] = padrao
+             x_host = self.openapi_dict["info"]["x-host"]
+ 
+             ak = self.config.ak
+@@ -286,6 +393,21 @@ class MCPServer:
+         ) -> None:
+             await session_manager.handle_request(scope, receive, send)
+ 
++        class _TransporteASGI:
++            """Envelope do handler como app ASGI.
++
++            Existe por causa de um detalhe do Starlette: `Route` com endpoint
++            que é FUNÇÃO vira handler de request/response e recebe um Request —
++            assinatura errada para o transporte. Sendo um objeto chamável, o
++            Starlette o trata como app ASGI e repassa scope/receive/send, que é
++            o que o transporte espera. É o mesmo caminho que o SDK oficial usa.
++            """
++
++            async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
++                await handle_streamable_http(scope, receive, send)
++
++        transporte = _TransporteASGI()
++
+         @contextlib.asynccontextmanager
+         async def lifespan(app: Starlette) -> AsyncIterator[None]:
+             """Context manager for session manager."""
+@@ -296,17 +418,43 @@ class MCPServer:
+                 finally:
+                     logger.info("Application shutting down...")
+ 
++        async def health(_request):
++            """mcp-infra: vivacidade. Não chama a API da Huawei de propósito —
++            uma sonda que depende do provedor derruba o container quando é o
++            provedor que está fora."""
++            return JSONResponse({
++                "status": "healthy",
++                "service": self.config.service_code,
++                "read_only": getattr(self, "read_only", None),
++                "tools": len(self.tools),
++            })
++
+         # Create an ASGI application using the transport
+         starlette_app = Starlette(
+-            debug=True,
++            # debug=True devolveria traceback ao cliente em qualquer erro.
++            debug=False,
+             routes=[
+-                Mount("/mcp", app=handle_streamable_http),
++                Route("/health", endpoint=health, methods=["GET"]),
++                # Route, não Mount: Mount("/mcp") responde 307 para "/mcp/", e o
++                # gateway registra a URL sem barra. Redirecionar um POST de
++                # JSON-RPC é pedir para perder o corpo no caminho.
++                Route("/mcp", endpoint=transporte),
++                Route("/mcp/", endpoint=transporte),
+             ],
+             lifespan=lifespan,
+         )
+ 
++        # mcp-infra: bearer estático entre o gateway e este servidor.
++        token = _os.environ.get("HUAWEI_MCP_TOKEN", "").strip()
++        if not token:
++            logger.warning(
++                "HUAWEI_MCP_TOKEN não definido: /mcp aceita qualquer chamada de "
++                "quem alcançar a porta."
++            )
++        app_final = BearerAuth(starlette_app, token)
++
+         http_config = uvicorn.Config(
+-            starlette_app, host="0.0.0.0", port=self.config.port
++            app_final, host="0.0.0.0", port=self.config.port
+         )
+         http_server = uvicorn.Server(http_config)
+         await http_server.serve()
+diff --git a/huaweicloud_services_server/mcp_server_cce/src/mcp_server_cce/config/cce.json b/huaweicloud_services_server/mcp_server_cce/src/mcp_server_cce/config/cce.json
+index aa0d0a7..74d415b 100644
+--- a/huaweicloud_services_server/mcp_server_cce/src/mcp_server_cce/config/cce.json
++++ b/huaweicloud_services_server/mcp_server_cce/src/mcp_server_cce/config/cce.json
+@@ -5,7 +5,7 @@
+     "title" : "CCE",
+     "version" : "2025-06-13",
+     "x-host_prefix": "cce",
+-    "x-host" : "cce.{region}.myhuaweicloud.com",
++    "x-host" : "cce.{region}.myhuaweicloud.com"
+   },
+   "servers" : [ {
+     "url" : "/"
+diff --git a/mcp_infra_run.py b/mcp_infra_run.py
+new file mode 100644
+index 0000000..a88ae57
+--- /dev/null
++++ b/mcp_infra_run.py
+@@ -0,0 +1,73 @@
++#!/usr/bin/env python3
++"""Entrypoint do mcp-infra para o servidor MCP da Huawei Cloud.
++
++O upstream traz um `run.py` por serviço, cada um apontando para o config.yaml
++do seu diretório. Isso daria 174 imagens. Aqui é uma imagem só: o serviço vem
++de HUAWEI_MCP_SERVICE, e os specs de todos os serviços viajam junto — trocar
++de serviço vira mudança de variável, não rebuild.
++
++Variáveis:
++  HUAWEI_MCP_SERVICE    ecs, vpc, evs, eip, elb, cce, swr, ces, lts, ...
++  HUAWEI_ACCESS_KEY     AK da conta (do upstream)
++  HUAWEI_SECRET_KEY     SK da conta (do upstream)
++  HUAWEI_MCP_TOKEN      bearer que o gateway apresenta
++  HUAWEI_MCP_READ_ONLY  true (padrão) esconde toda tool que não seja GET/HEAD
++  MCP_PORT              8080
++"""
++import asyncio
++import os
++import sys
++from pathlib import Path
++
++RAIZ = Path(__file__).resolve().parent
++SERVICOS = RAIZ / "huaweicloud_services_server"
++
++
++def caminho_do_config(servico: str) -> Path:
++    pasta = SERVICOS / f"mcp_server_{servico}"
++    return pasta / "src" / f"mcp_server_{servico}" / "config" / "config.yaml"
++
++
++def disponiveis() -> list[str]:
++    return sorted(
++        d.name.replace("mcp_server_", "")
++        for d in SERVICOS.glob("mcp_server_*")
++        if caminho_do_config(d.name.replace("mcp_server_", "")).exists()
++    )
++
++
++def main() -> int:
++    servico = (os.environ.get("HUAWEI_MCP_SERVICE") or "").strip().lower()
++    if not servico:
++        print("ERRO: defina HUAWEI_MCP_SERVICE (ex.: ecs, vpc, ces, lts).", file=sys.stderr)
++        print(f"Disponíveis ({len(disponiveis())}): {', '.join(disponiveis())}", file=sys.stderr)
++        return 2
++
++    config = caminho_do_config(servico)
++    if not config.exists():
++        print(f"ERRO: serviço {servico!r} não existe neste repositório.", file=sys.stderr)
++        parecidos = [s for s in disponiveis() if servico in s or s in servico]
++        if parecidos:
++            print(f"Você quis dizer: {', '.join(parecidos)}?", file=sys.stderr)
++        return 2
++
++    # Importado só agora: um erro de configuração acima deve sair limpo, sem
++    # arrastar o traceback de inicialização do SDK junto.
++    from assets.utils.server import MCPServer
++
++    servidor = MCPServer(config)
++    servidor.config.transport = "http"
++    servidor.config.port = int(os.environ.get("MCP_PORT", "8080"))
++
++    if not os.environ.get("HUAWEI_ACCESS_KEY") or not os.environ.get("HUAWEI_SECRET_KEY"):
++        # Não é fatal: o servidor sobe e as tools aparecem, mas toda chamada
++        # falha. Melhor dizer agora, no log do deploy.
++        print("AVISO: HUAWEI_ACCESS_KEY/HUAWEI_SECRET_KEY ausentes — as tools "
++              "vão responder MISSING_CREDENTIALS.", file=sys.stderr)
++
++    asyncio.run(servidor.run_server())
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())

@@ -1,0 +1,102 @@
+# ContextForge — o gateway MCP. Única peça exposta ao mundo.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mcp-gateway-config
+  namespace: mcp-infra
+data:
+  HOST: "0.0.0.0"
+  PORT: "4444"
+  APP_DOMAIN: "https://hml-mcp-infra.dpu.def.br"
+
+  MCPGATEWAY_SKIP_MIGRATIONS: "false"   # 1 réplica: o próprio gateway migra
+  CACHE_TYPE: "redis"
+  REDIS_URL: "redis://gw-redis:6379/0"
+
+  AUTH_REQUIRED: "true"
+  EMAIL_AUTH_ENABLED: "true"
+  # O ContextForge rejeita valor acima de 1440 e o pod entra em CrashLoop.
+  TOKEN_EXPIRY: "1440"
+
+  PLATFORM_ADMIN_EMAIL: "cite@dpu.def.br"
+  PLATFORM_ADMIN_FULL_NAME: "Platform Administrator"
+  BASIC_AUTH_USER: "admin"
+
+  MCPGATEWAY_UI_ENABLED: "true"
+  MCPGATEWAY_ADMIN_API_ENABLED: "true"
+  SECURE_COOKIES: "true"                # atrás de TLS no Ingress
+
+  # SSRF: o gateway bloqueia destino em rede privada por padrão, o que impede
+  # ele de alcançar os próprios Services do cluster. Liberamos exatamente os
+  # CIDRs do cluster — NÃO desligue a proteção inteira.
+  # Os valores abaixo são o padrão de RKE2/K3s. Confirme os seus com:
+  #   kubectl -n kube-system get pod -l component=kube-apiserver -o yaml \
+  #     | grep -E 'service-cluster-ip-range|cluster-cidr'
+  SSRF_ALLOWED_NETWORKS: '["10.0.0.0/8","172.16.0.0/16"]'
+
+  LOG_LEVEL: "INFO"
+  GUNICORN_WORKERS: "4"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcpgateway
+  namespace: mcp-infra
+spec:
+  selector:
+    app: mcpgateway
+  ports:
+    - name: http
+      port: 4444
+      targetPort: 4444
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcpgateway
+  namespace: mcp-infra
+spec:
+  # Mantenha 1 enquanto validar. Para escalar, o Ingress precisa de afinidade
+  # de sessão por cookie — o transporte MCP streamable-HTTP é stateful e a
+  # sessão precisa voltar sempre para a mesma réplica.
+  replicas: 1
+  strategy:
+    type: Recreate            # evita duas réplicas migrando o schema juntas
+  selector:
+    matchLabels:
+      app: mcpgateway
+  template:
+    metadata:
+      labels:
+        app: mcpgateway
+    spec:
+      containers:
+        - name: mcpgateway
+          image: ghcr.io/ibm/mcp-context-forge:v1.0.8
+          ports:
+            - name: http
+              containerPort: 4444
+          envFrom:
+            - configMapRef:
+                name: mcp-gateway-config
+            - secretRef:
+                name: mcp-gateway-secrets
+          readinessProbe:
+            httpGet: {path: /health, port: 4444}
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            failureThreshold: 6
+          livenessProbe:
+            httpGet: {path: /health, port: 4444}
+            initialDelaySeconds: 90
+            periodSeconds: 30
+            failureThreshold: 5
+          # A migração de schema roda no start; startupProbe evita que o
+          # liveness mate o pod no meio dela.
+          startupProbe:
+            httpGet: {path: /health, port: 4444}
+            periodSeconds: 5
+            failureThreshold: 60
+          resources:
+            requests: {cpu: 200m, memory: 512Mi}
+            limits:   {memory: 2Gi}

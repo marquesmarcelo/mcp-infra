@@ -1,0 +1,57 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: rancher-mcp
+  namespace: mcp-infra
+spec:
+  selector: {app: rancher-mcp}
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rancher-mcp
+  namespace: mcp-infra
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: rancher-mcp}
+  template:
+    metadata:
+      labels: {app: rancher-mcp, role: mcp-backend}
+    spec:
+      containers:
+        - name: rancher-mcp
+          image: harbor-internal.dpu.def.br/mcp-infra/rancher-mcp:1.0.0
+          ports: [{name: http, containerPort: 8080}]
+          env:
+            - name: RANCHER_MCP_TRANSPORT
+              value: "http"
+            - name: RANCHER_MCP_PORT
+              value: "8080"
+            - name: RANCHER_MCP_LOG_LEVEL
+              value: "2"
+            # Leitura apenas. Só mude com intenção — é o que impede a IA de
+            # alterar cluster.
+            - name: RANCHER_MCP_READ_ONLY
+              value: "true"
+            - name: RANCHER_MCP_DISABLE_DESTRUCTIVE
+              value: "true"
+            - name: RANCHER_MCP_SHOW_SENSITIVE_DATA
+              value: "false"
+            - name: RANCHER_MCP_TOOLSETS
+              value: "harvester,rancher,kubernetes,helm,fleet"
+          envFrom:
+            - secretRef: {name: mcp-rancher-secrets}
+          # Este server não expõe /health; sonda TCP é o que dá para fazer.
+          readinessProbe:
+            tcpSocket: {port: 8080}
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          livenessProbe:
+            tcpSocket: {port: 8080}
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits:   {memory: 512Mi}

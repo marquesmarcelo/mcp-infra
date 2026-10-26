@@ -1,0 +1,7 @@
+# Imagem de teste: a de runtime + pytest. Separada de propósito — a imagem
+# publicada não carrega dependência de teste.
+FROM glpi-mcp-server:local
+USER root
+RUN /opt/glpi-mcp/venv/bin/pip install --no-cache-dir pytest pytest-asyncio
+WORKDIR /src
+ENTRYPOINT ["/opt/glpi-mcp/venv/bin/python", "-m", "pytest"]

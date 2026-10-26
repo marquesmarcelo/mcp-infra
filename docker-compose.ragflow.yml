@@ -1,0 +1,157 @@
+# ---------------------------------------------------------------------------
+# RAGFlow — base de conhecimento (busca semântica + ingestão de documentos).
+#
+# Incluído pelo docker-compose.yml principal. Fica na mesma rede mcp-internal,
+# então o gateway alcança o MCP embutido por http://ragflow:9382/mcp.
+#
+# O container do RAGFlow serve DOIS endpoints:
+#   :9380  API REST   -> ingestão (ContextForge converte REST em tools)
+#   :9382  MCP        -> busca    (federado como gateway)
+#
+# O MCP só sobe com --enable-mcpserver E uma API key válida, que só existe
+# depois do primeiro boot. Por isso a subida é em duas etapas — veja o README.
+#
+# Serviços adaptados de infiniflow/ragflow (docker/docker-compose-base.yml),
+# com nomes prefixados para não colidir com o gw-redis do gateway.
+# ---------------------------------------------------------------------------
+services:
+
+  ragflow:
+    image: ${RAGFLOW_IMAGE:-infiniflow/ragflow:v0.27.0}
+    container_name: ragflow
+    restart: unless-stopped
+    networks: [mcp-internal]
+    ports:
+      # Interface web, só no loopback. A API e o MCP não saem da rede interna.
+      - "${RAGFLOW_BIND:-127.0.0.1}:${RAGFLOW_WEB_PORT:-9080}:80"
+    environment:
+      TZ: ${TZ:-America/Sao_Paulo}
+      DOC_ENGINE: elasticsearch
+      ES_HOST: ragflow-es
+      ES_PORT: 9200
+      ELASTIC_PASSWORD: ${RAGFLOW_ES_PASSWORD:?defina RAGFLOW_ES_PASSWORD no .env}
+      MYSQL_HOST: ragflow-mysql
+      MYSQL_PORT: 3306
+      MYSQL_PASSWORD: ${RAGFLOW_MYSQL_PASSWORD:?defina RAGFLOW_MYSQL_PASSWORD no .env}
+      MINIO_HOST: ragflow-minio
+      MINIO_PORT: 9000
+      MINIO_USER: ${RAGFLOW_MINIO_USER:-rag_flow}
+      MINIO_PASSWORD: ${RAGFLOW_MINIO_PASSWORD:?defina RAGFLOW_MINIO_PASSWORD no .env}
+      REDIS_HOST: ragflow-redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ${RAGFLOW_REDIS_PASSWORD:?defina RAGFLOW_REDIS_PASSWORD no .env}
+      SVR_HTTP_PORT: 9380
+      REGISTER_ENABLED: ${RAGFLOW_REGISTER_ENABLED:-1}
+    volumes:
+      - ./ragflow/docker/service_conf.yaml.template:/ragflow/conf/service_conf.yaml.template
+      - ./ragflow/docker/entrypoint.sh:/ragflow/entrypoint.sh
+      - ragflow-logs:/ragflow/logs
+    # A chave só existe depois do primeiro boot; enquanto RAGFLOW_API_KEY
+    # estiver vazia o MCP não sobe e o RAGFlow serve só a API REST.
+    entrypoint: >
+      /bin/bash -c '
+      if [ -n "$${RAGFLOW_API_KEY}" ]; then
+        exec /ragflow/entrypoint.sh --enable-mcpserver --mcp-host=0.0.0.0
+             --mcp-port=9382 --mcp-mode=self-host
+             --mcp-host-api-key="$${RAGFLOW_API_KEY}";
+      else
+        echo "AVISO: RAGFLOW_API_KEY vazia — subindo sem o servidor MCP.";
+        exec /ragflow/entrypoint.sh;
+      fi'
+    depends_on:
+      ragflow-mysql: {condition: service_healthy}
+      ragflow-es:    {condition: service_healthy}
+      ragflow-minio: {condition: service_healthy}
+      ragflow-redis: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9380/v1/system/version || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 180s
+
+  ragflow-es:
+    image: elasticsearch:${RAGFLOW_ES_VERSION:-8.11.3}
+    container_name: ragflow-es
+    restart: unless-stopped
+    networks: [mcp-internal]
+    environment:
+      - node.name=ragflow-es
+      - ELASTIC_PASSWORD=${RAGFLOW_ES_PASSWORD:?}
+      - discovery.type=single-node
+      - bootstrap.memory_lock=false
+      - xpack.security.enabled=true
+      - xpack.security.http.ssl.enabled=false
+      - xpack.security.transport.ssl.enabled=false
+      - cluster.routing.allocation.disk.watermark.low=5gb
+      # O upstream pede 8GB; aqui fica configurável para caber na máquina local.
+      - ES_JAVA_OPTS=-Xms${RAGFLOW_ES_HEAP:-2g} -Xmx${RAGFLOW_ES_HEAP:-2g}
+    volumes:
+      - ragflow-esdata:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s http://localhost:9200 >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 120
+
+  ragflow-mysql:
+    image: mysql:8.0.40
+    container_name: ragflow-mysql
+    restart: unless-stopped
+    networks: [mcp-internal]
+    environment:
+      - MYSQL_ROOT_PASSWORD=${RAGFLOW_MYSQL_PASSWORD:?}
+      - TZ=${TZ:-America/Sao_Paulo}
+    command: >
+      --max_connections=1000 --character-set-server=utf8mb4
+      --collation-server=utf8mb4_unicode_ci
+      --default-authentication-plugin=mysql_native_password
+      --tls_version="" --binlog_expire_logs_seconds=604800
+    volumes:
+      - ragflow-mysqldata:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-uroot", "-p${RAGFLOW_MYSQL_PASSWORD}"]
+      interval: 10s
+      timeout: 10s
+      retries: 120
+
+  ragflow-minio:
+    image: quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z
+    container_name: ragflow-minio
+    restart: unless-stopped
+    networks: [mcp-internal]
+    command: ["server", "--console-address", ":9001", "/data"]
+    environment:
+      - MINIO_ROOT_USER=${RAGFLOW_MINIO_USER:-rag_flow}
+      - MINIO_ROOT_PASSWORD=${RAGFLOW_MINIO_PASSWORD:?}
+    volumes:
+      - ragflow-miniodata:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 10s
+      retries: 120
+
+  ragflow-redis:
+    image: valkey/valkey:8
+    container_name: ragflow-redis
+    restart: unless-stopped
+    networks: [mcp-internal]
+    command: ["redis-server", "--requirepass", "${RAGFLOW_REDIS_PASSWORD:?}",
+              "--maxmemory", "256mb", "--maxmemory-policy", "volatile-lru"]
+    volumes:
+      - ragflow-redisdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a $$REDIS_PASSWORD ping | grep -q PONG"]
+      interval: 10s
+      timeout: 10s
+      retries: 120
+    environment:
+      - REDIS_PASSWORD=${RAGFLOW_REDIS_PASSWORD:?}
+
+volumes:
+  ragflow-logs:
+  ragflow-esdata:
+  ragflow-mysqldata:
+  ragflow-miniodata:
+  ragflow-redisdata:

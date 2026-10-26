@@ -1,0 +1,60 @@
+# Isolamento de rede. Deliberadamente NÃO restringe a entrada no gateway: ele
+# é o ponto de entrada público e já está protegido por autenticação, e adivinhar
+# o namespace do ingress controller (ingress-nginx vs kube-system no RKE2)
+# quebraria a publicação em silêncio.
+#
+# O que importa aqui: ninguém além do gateway fala com os MCP servers, com o
+# Postgres ou com o Redis. Se o endpoint público vazar, o alcance continua
+# limitado ao que o perfil do usuário expõe no gateway.
+#
+# Requer CNI que aplique NetworkPolicy (Calico, Cilium, Canal). Se o seu não
+# aplicar, estas policies são ignoradas silenciosamente — por isso o gateway
+# também mantém a allowlist de SSRF por CIDR como segunda barreira.
+# Verifique com:  kubectl -n kube-system get pods | grep -Ei 'calico|cilium|canal'
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mcp-backends-only-from-gateway
+  namespace: mcp-infra
+spec:
+  podSelector:
+    matchLabels:
+      role: mcp-backend
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: mcpgateway
+# Egress fica livre de propósito: os MCP servers precisam alcançar Zabbix,
+# Wazuh e Rancher fora do cluster.
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres-only-from-gateway
+  namespace: mcp-infra
+spec:
+  podSelector:
+    matchLabels:
+      app: gw-postgres
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app: mcpgateway}}
+        # Jobs de bootstrap/manutenção rodam com este label
+        - podSelector: {matchLabels: {role: mcp-maintenance}}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: redis-only-from-gateway
+  namespace: mcp-infra
+spec:
+  podSelector:
+    matchLabels:
+      app: gw-redis
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app: mcpgateway}}

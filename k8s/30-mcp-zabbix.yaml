@@ -1,0 +1,53 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: zabbix-mcp
+  namespace: mcp-infra
+spec:
+  selector: {app: zabbix-mcp}
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: zabbix-mcp
+  namespace: mcp-infra
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: zabbix-mcp}
+  template:
+    metadata:
+      labels: {app: zabbix-mcp, role: mcp-backend}
+    spec:
+      containers:
+        - name: zabbix-mcp
+          image: harbor-internal.dpu.def.br/mcp-infra/zabbix-mcp:1.0.0
+          args: ["--config", "/etc/zabbix-mcp/config.toml", "--host", "0.0.0.0", "--port", "8080"]
+          ports: [{name: http, containerPort: 8080}]
+          env:
+            # config.toml resolve auth_token = "${MCP_AUTH_TOKEN}" em runtime
+            - name: MCP_AUTH_TOKEN
+              valueFrom: {secretKeyRef: {name: mcp-zabbix-secrets, key: MCP_AUTH_TOKEN}}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/zabbix-mcp/config.toml
+              subPath: config.toml
+              readOnly: true
+          readinessProbe:
+            httpGet: {path: /health, port: 8080}
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          livenessProbe:
+            httpGet: {path: /health, port: 8080}
+            initialDelaySeconds: 40
+            periodSeconds: 30
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits:   {memory: 1Gi}
+      volumes:
+        # As credenciais do Zabbix vivem dentro do config.toml, por isso ele é
+        # Secret e não ConfigMap.
+        - name: config
+          secret:
+            secretName: mcp-zabbix-config

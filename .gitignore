@@ -1,0 +1,28 @@
+# segredos — nunca versionar
+.env
+.env.*
+!.env.example
+.soc-n1*.token
+.soc-n1*.id
+*.token
+k8s/secrets.yaml
+k8s/secrets*.yaml
+
+# clones de upstream — ver "Upstreams" no README.md.
+# Não são versionados: cada um é clone de um repo público, recriado por
+# `git clone` + aplicação dos patches 000*.patch deste repo.
+/zabbix-mcp-server/
+/Wazuh-MCP-Server/
+/rancher-mcp-server/
+/huawei-mcp-server/
+/openvas-mcp-server/
+/ragflow/
+
+# artefatos de build
+images.lock
+*.bak
+*.yml.bak
+
+# python
+__pycache__/
+*.pyc

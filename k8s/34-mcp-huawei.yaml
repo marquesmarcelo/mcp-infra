@@ -1,0 +1,481 @@
+# Huawei Cloud — uma imagem, um Deployment por serviço.
+# O serviço é escolhido por HUAWEI_MCP_SERVICE; as 9 réplicas compartilham a
+# mesma imagem e a mesma Secret. Todas em somente-leitura: o servidor só
+# registra operação GET/HEAD, decidido pelo x-method do OpenAPI, não por nome.
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: huawei-ecs
+  namespace: mcp-infra
+spec:
+  selector: {app: huawei-ecs}
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: huawei-ecs
+  namespace: mcp-infra
+  labels: {provider: huawei}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: huawei-ecs}
+  template:
+    metadata:
+      labels: {app: huawei-ecs, role: mcp-backend, provider: huawei}
+    spec:
+      containers:
+        - name: huawei-mcp
+          image: harbor-internal.dpu.def.br/mcp-infra/huawei-mcp:REPLACE_ME
+          ports: [{name: http, containerPort: 8080}]
+          env:
+            - name: HUAWEI_MCP_SERVICE      # computação
+              value: "ecs"
+            - name: HUAWEI_MCP_READ_ONLY
+              value: "true"
+            - name: MCP_PORT
+              value: "8080"
+          envFrom:
+            - secretRef: {name: mcp-huawei-secrets}
+          readinessProbe:
+            httpGet: {path: /health, port: 8080}
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          livenessProbe:
+            httpGet: {path: /health, port: 8080}
+            initialDelaySeconds: 40
+            periodSeconds: 30
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 50m, memory: 192Mi}
+            limits:   {memory: 768Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: huawei-evs
+  namespace: mcp-infra
+spec:
+  selector: {app: huawei-evs}
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: huawei-evs
+  namespace: mcp-infra
+  labels: {provider: huawei}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: huawei-evs}
+  template:
+    metadata:
+      labels: {app: huawei-evs, role: mcp-backend, provider: huawei}
+    spec:
+      containers:
+        - name: huawei-mcp
+          image: harbor-internal.dpu.def.br/mcp-infra/huawei-mcp:REPLACE_ME
+          ports: [{name: http, containerPort: 8080}]
+          env:
+            - name: HUAWEI_MCP_SERVICE      # disco
+              value: "evs"
+            - name: HUAWEI_MCP_READ_ONLY
+              value: "true"
+            - name: MCP_PORT
+              value: "8080"
+          envFrom:
+            - secretRef: {name: mcp-huawei-secrets}
+          readinessProbe:
+            httpGet: {path: /health, port: 8080}
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          livenessProbe:
+            httpGet: {path: /health, port: 8080}
+            initialDelaySeconds: 40
+            periodSeconds: 30
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 50m, memory: 192Mi}
+            limits:   {memory: 768Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: huawei-vpc
+  namespace: mcp-infra
+spec:
+  selector: {app: huawei-vpc}
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: huawei-vpc
+  namespace: mcp-infra
+  labels: {provider: huawei}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: huawei-vpc}
+  template:
+    metadata:
+      labels: {app: huawei-vpc, role: mcp-backend, provider: huawei}
+    spec:
+      containers:
+        - name: huawei-mcp
+          image: harbor-internal.dpu.def.br/mcp-infra/huawei-mcp:REPLACE_ME
+          ports: [{name: http, containerPort: 8080}]
+          env:
+            - name: HUAWEI_MCP_SERVICE      # rede
+              value: "vpc"
+            - name: HUAWEI_MCP_READ_ONLY
+              value: "true"
+            - name: MCP_PORT
+              value: "8080"
+          envFrom:
+            - secretRef: {name: mcp-huawei-secrets}
+          readinessProbe:
+            httpGet: {path: /health, port: 8080}
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          livenessProbe:
+            httpGet: {path: /health, port: 8080}
+            initialDelaySeconds: 40
+            periodSeconds: 30
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 50m, memory: 192Mi}
+            limits:   {memory: 768Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: huawei-eip
+  namespace: mcp-infra
+spec:
+  selector: {app: huawei-eip}
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: huawei-eip
+  namespace: mcp-infra
+  labels: {provider: huawei}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: huawei-eip}
+  template:
+    metadata:
+      labels: {app: huawei-eip, role: mcp-backend, provider: huawei}
+    spec:
+      containers:
+        - name: huawei-mcp
+          image: harbor-internal.dpu.def.br/mcp-infra/huawei-mcp:REPLACE_ME
+          ports: [{name: http, containerPort: 8080}]
+          env:
+            - name: HUAWEI_MCP_SERVICE      # IP elástico
+              value: "eip"
+            - name: HUAWEI_MCP_READ_ONLY
+              value: "true"
+            - name: MCP_PORT
+              value: "8080"
+          envFrom:
+            - secretRef: {name: mcp-huawei-secrets}
+          readinessProbe:
+            httpGet: {path: /health, port: 8080}
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          livenessProbe:
+            httpGet: {path: /health, port: 8080}
+            initialDelaySeconds: 40
+            periodSeconds: 30
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 50m, memory: 192Mi}
+            limits:   {memory: 768Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: huawei-elb
+  namespace: mcp-infra
+spec:
+  selector: {app: huawei-elb}
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: huawei-elb
+  namespace: mcp-infra
+  labels: {provider: huawei}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: huawei-elb}
+  template:
+    metadata:
+      labels: {app: huawei-elb, role: mcp-backend, provider: huawei}
+    spec:
+      containers:
+        - name: huawei-mcp
+          image: harbor-internal.dpu.def.br/mcp-infra/huawei-mcp:REPLACE_ME
+          ports: [{name: http, containerPort: 8080}]
+          env:
+            - name: HUAWEI_MCP_SERVICE      # balanceador
+              value: "elb"
+            - name: HUAWEI_MCP_READ_ONLY
+              value: "true"
+            - name: MCP_PORT
+              value: "8080"
+          envFrom:
+            - secretRef: {name: mcp-huawei-secrets}
+          readinessProbe:
+            httpGet: {path: /health, port: 8080}
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          livenessProbe:
+            httpGet: {path: /health, port: 8080}
+            initialDelaySeconds: 40
+            periodSeconds: 30
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 50m, memory: 192Mi}
+            limits:   {memory: 768Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: huawei-cce
+  namespace: mcp-infra
+spec:
+  selector: {app: huawei-cce}
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: huawei-cce
+  namespace: mcp-infra
+  labels: {provider: huawei}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: huawei-cce}
+  template:
+    metadata:
+      labels: {app: huawei-cce, role: mcp-backend, provider: huawei}
+    spec:
+      containers:
+        - name: huawei-mcp
+          image: harbor-internal.dpu.def.br/mcp-infra/huawei-mcp:REPLACE_ME
+          ports: [{name: http, containerPort: 8080}]
+          env:
+            - name: HUAWEI_MCP_SERVICE      # Kubernetes
+              value: "cce"
+            - name: HUAWEI_MCP_READ_ONLY
+              value: "true"
+            - name: MCP_PORT
+              value: "8080"
+          envFrom:
+            - secretRef: {name: mcp-huawei-secrets}
+          readinessProbe:
+            httpGet: {path: /health, port: 8080}
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          livenessProbe:
+            httpGet: {path: /health, port: 8080}
+            initialDelaySeconds: 40
+            periodSeconds: 30
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 50m, memory: 192Mi}
+            limits:   {memory: 768Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: huawei-swr
+  namespace: mcp-infra
+spec:
+  selector: {app: huawei-swr}
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: huawei-swr
+  namespace: mcp-infra
+  labels: {provider: huawei}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: huawei-swr}
+  template:
+    metadata:
+      labels: {app: huawei-swr, role: mcp-backend, provider: huawei}
+    spec:
+      containers:
+        - name: huawei-mcp
+          image: harbor-internal.dpu.def.br/mcp-infra/huawei-mcp:REPLACE_ME
+          ports: [{name: http, containerPort: 8080}]
+          env:
+            - name: HUAWEI_MCP_SERVICE      # registry
+              value: "swr"
+            - name: HUAWEI_MCP_READ_ONLY
+              value: "true"
+            - name: MCP_PORT
+              value: "8080"
+          envFrom:
+            - secretRef: {name: mcp-huawei-secrets}
+          readinessProbe:
+            httpGet: {path: /health, port: 8080}
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          livenessProbe:
+            httpGet: {path: /health, port: 8080}
+            initialDelaySeconds: 40
+            periodSeconds: 30
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 50m, memory: 192Mi}
+            limits:   {memory: 768Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: huawei-ces
+  namespace: mcp-infra
+spec:
+  selector: {app: huawei-ces}
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: huawei-ces
+  namespace: mcp-infra
+  labels: {provider: huawei}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: huawei-ces}
+  template:
+    metadata:
+      labels: {app: huawei-ces, role: mcp-backend, provider: huawei}
+    spec:
+      containers:
+        - name: huawei-mcp
+          image: harbor-internal.dpu.def.br/mcp-infra/huawei-mcp:REPLACE_ME
+          ports: [{name: http, containerPort: 8080}]
+          env:
+            - name: HUAWEI_MCP_SERVICE      # métricas
+              value: "ces"
+            - name: HUAWEI_MCP_READ_ONLY
+              value: "true"
+            - name: MCP_PORT
+              value: "8080"
+          envFrom:
+            - secretRef: {name: mcp-huawei-secrets}
+          readinessProbe:
+            httpGet: {path: /health, port: 8080}
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          livenessProbe:
+            httpGet: {path: /health, port: 8080}
+            initialDelaySeconds: 40
+            periodSeconds: 30
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 50m, memory: 192Mi}
+            limits:   {memory: 768Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: huawei-lts
+  namespace: mcp-infra
+spec:
+  selector: {app: huawei-lts}
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: huawei-lts
+  namespace: mcp-infra
+  labels: {provider: huawei}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: huawei-lts}
+  template:
+    metadata:
+      labels: {app: huawei-lts, role: mcp-backend, provider: huawei}
+    spec:
+      containers:
+        - name: huawei-mcp
+          image: harbor-internal.dpu.def.br/mcp-infra/huawei-mcp:REPLACE_ME
+          ports: [{name: http, containerPort: 8080}]
+          env:
+            - name: HUAWEI_MCP_SERVICE      # logs
+              value: "lts"
+            - name: HUAWEI_MCP_READ_ONLY
+              value: "true"
+            - name: MCP_PORT
+              value: "8080"
+          envFrom:
+            - secretRef: {name: mcp-huawei-secrets}
+          readinessProbe:
+            httpGet: {path: /health, port: 8080}
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          livenessProbe:
+            httpGet: {path: /health, port: 8080}
+            initialDelaySeconds: 40
+            periodSeconds: 30
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 50m, memory: 192Mi}
+            limits:   {memory: 768Mi}

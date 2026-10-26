@@ -1,0 +1,258 @@
+# ---------------------------------------------------------------------------
+# RAGFlow — base de conhecimento. 5 workloads com estado.
+#
+# O container serve dois endpoints:
+#   :9380  API REST -> ingestão (ContextForge converte REST em tools)
+#   :9382  MCP      -> busca    (federado como gateway)
+#
+# Diferente do compose, aqui NÃO montamos service_conf.yaml.template nem
+# entrypoint.sh: a imagem já os contém. No compose eles são montados só para
+# permitir edição sem rebuild.
+#
+# O MCP só sobe quando RAGFLOW_API_KEY tem valor — e essa chave só existe
+# depois do primeiro boot. Subida em duas etapas, veja k8s/README.md.
+# ---------------------------------------------------------------------------
+apiVersion: v1
+kind: Service
+metadata: {name: ragflow, namespace: mcp-infra}
+spec:
+  selector: {app: ragflow}
+  ports:
+    - {name: api, port: 9380, targetPort: 9380}
+    - {name: mcp, port: 9382, targetPort: 9382}
+    - {name: web, port: 80,   targetPort: 80}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: ragflow, namespace: mcp-infra}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: ragflow}}
+  template:
+    metadata:
+      labels: {app: ragflow, role: mcp-backend}
+    spec:
+      containers:
+        - name: ragflow
+          image: infiniflow/ragflow:v0.27.0
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              if [ -n "$RAGFLOW_API_KEY" ]; then
+                exec /ragflow/entrypoint.sh --enable-mcpserver --mcp-host=0.0.0.0 \
+                  --mcp-port=9382 --mcp-mode=self-host --mcp-host-api-key="$RAGFLOW_API_KEY"
+              else
+                echo "AVISO: RAGFLOW_API_KEY vazia — subindo sem o servidor MCP."
+                exec /ragflow/entrypoint.sh
+              fi
+          ports:
+            - {name: api, containerPort: 9380}
+            - {name: mcp, containerPort: 9382}
+            - {name: web, containerPort: 80}
+          env:
+            - {name: DOC_ENGINE, value: elasticsearch}
+            - {name: ES_HOST,    value: ragflow-es}
+            - {name: ES_PORT,    value: "9200"}
+            - {name: MYSQL_HOST, value: ragflow-mysql}
+            - {name: MYSQL_PORT, value: "3306"}
+            - {name: MINIO_HOST, value: ragflow-minio}
+            - {name: MINIO_PORT, value: "9000"}
+            - {name: REDIS_HOST, value: ragflow-redis}
+            - {name: REDIS_PORT, value: "6379"}
+            - {name: SVR_HTTP_PORT, value: "9380"}
+          envFrom:
+            - secretRef: {name: mcp-ragflow-secrets}
+          readinessProbe:
+            httpGet: {path: /v1/system/version, port: 9380}
+            initialDelaySeconds: 60
+            periodSeconds: 15
+            failureThreshold: 20
+          livenessProbe:
+            httpGet: {path: /v1/system/version, port: 9380}
+            initialDelaySeconds: 300
+            periodSeconds: 30
+            failureThreshold: 6
+          resources:
+            requests: {cpu: 500m, memory: 2Gi}
+            limits:   {memory: 8Gi}
+          volumeMounts:
+            - {name: logs, mountPath: /ragflow/logs}
+      volumes:
+        - name: logs
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: ragflow-es, namespace: mcp-infra}
+spec:
+  clusterIP: None
+  selector: {app: ragflow-es}
+  ports: [{name: http, port: 9200, targetPort: 9200}]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: ragflow-es, namespace: mcp-infra}
+spec:
+  serviceName: ragflow-es
+  replicas: 1
+  selector: {matchLabels: {app: ragflow-es}}
+  template:
+    metadata: {labels: {app: ragflow-es}}
+    spec:
+      securityContext: {fsGroup: 1000}
+      containers:
+        - name: elasticsearch
+          image: elasticsearch:8.11.3
+          ports: [{containerPort: 9200}]
+          env:
+            - {name: node.name, value: ragflow-es}
+            - {name: discovery.type, value: single-node}
+            - {name: bootstrap.memory_lock, value: "false"}
+            - {name: xpack.security.enabled, value: "true"}
+            - {name: xpack.security.http.ssl.enabled, value: "false"}
+            - {name: xpack.security.transport.ssl.enabled, value: "false"}
+            - {name: cluster.routing.allocation.disk.watermark.low, value: 5gb}
+            - {name: ES_JAVA_OPTS, value: "-Xms4g -Xmx4g"}
+            - name: ELASTIC_PASSWORD
+              valueFrom: {secretKeyRef: {name: mcp-ragflow-secrets, key: ELASTIC_PASSWORD}}
+          readinessProbe:
+            httpGet: {path: /, port: 9200}
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            failureThreshold: 60
+          resources:
+            requests: {cpu: 500m, memory: 5Gi}
+            limits:   {memory: 8Gi}
+          volumeMounts: [{name: data, mountPath: /usr/share/elasticsearch/data}]
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources: {requests: {storage: 50Gi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: ragflow-mysql, namespace: mcp-infra}
+spec:
+  clusterIP: None
+  selector: {app: ragflow-mysql}
+  ports: [{name: mysql, port: 3306, targetPort: 3306}]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: ragflow-mysql, namespace: mcp-infra}
+spec:
+  serviceName: ragflow-mysql
+  replicas: 1
+  selector: {matchLabels: {app: ragflow-mysql}}
+  template:
+    metadata: {labels: {app: ragflow-mysql}}
+    spec:
+      containers:
+        - name: mysql
+          image: mysql:8.0.40
+          args:
+            - --max_connections=1000
+            - --character-set-server=utf8mb4
+            - --collation-server=utf8mb4_unicode_ci
+            - --default-authentication-plugin=mysql_native_password
+            - --tls_version=
+            - --binlog_expire_logs_seconds=604800
+          ports: [{containerPort: 3306}]
+          env:
+            - name: MYSQL_ROOT_PASSWORD
+              valueFrom: {secretKeyRef: {name: mcp-ragflow-secrets, key: MYSQL_PASSWORD}}
+          readinessProbe:
+            exec: {command: ["sh","-c","mysqladmin ping -uroot -p\"$MYSQL_ROOT_PASSWORD\""]}
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            failureThreshold: 30
+          resources:
+            requests: {cpu: 200m, memory: 512Mi}
+            limits:   {memory: 2Gi}
+          volumeMounts: [{name: data, mountPath: /var/lib/mysql}]
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources: {requests: {storage: 20Gi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: ragflow-minio, namespace: mcp-infra}
+spec:
+  clusterIP: None
+  selector: {app: ragflow-minio}
+  ports: [{name: api, port: 9000, targetPort: 9000}, {name: console, port: 9001, targetPort: 9001}]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: ragflow-minio, namespace: mcp-infra}
+spec:
+  serviceName: ragflow-minio
+  replicas: 1
+  selector: {matchLabels: {app: ragflow-minio}}
+  template:
+    metadata: {labels: {app: ragflow-minio}}
+    spec:
+      containers:
+        - name: minio
+          image: quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z
+          args: ["server", "--console-address", ":9001", "/data"]
+          ports: [{containerPort: 9000}, {containerPort: 9001}]
+          env:
+            - name: MINIO_ROOT_USER
+              valueFrom: {secretKeyRef: {name: mcp-ragflow-secrets, key: MINIO_USER}}
+            - name: MINIO_ROOT_PASSWORD
+              valueFrom: {secretKeyRef: {name: mcp-ragflow-secrets, key: MINIO_PASSWORD}}
+          readinessProbe:
+            httpGet: {path: /minio/health/live, port: 9000}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            failureThreshold: 30
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits:   {memory: 2Gi}
+          volumeMounts: [{name: data, mountPath: /data}]
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources: {requests: {storage: 100Gi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: ragflow-redis, namespace: mcp-infra}
+spec:
+  selector: {app: ragflow-redis}
+  ports: [{name: redis, port: 6379, targetPort: 6379}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: ragflow-redis, namespace: mcp-infra}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: ragflow-redis}}
+  template:
+    metadata: {labels: {app: ragflow-redis}}
+    spec:
+      containers:
+        - name: valkey
+          image: valkey/valkey:8
+          command: ["sh","-c","exec redis-server --requirepass \"$REDIS_PASSWORD\" --maxmemory 256mb --maxmemory-policy volatile-lru"]
+          ports: [{containerPort: 6379}]
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom: {secretKeyRef: {name: mcp-ragflow-secrets, key: REDIS_PASSWORD}}
+          readinessProbe:
+            exec: {command: ["sh","-c","redis-cli -a \"$REDIS_PASSWORD\" ping | grep -q PONG"]}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits:   {memory: 512Mi}
+          volumeMounts: [{name: data, mountPath: /data}]
+      volumes:
+        - name: data
+          emptyDir: {}

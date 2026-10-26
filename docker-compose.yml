@@ -1,90 +1,381 @@
-version: "3.9"
+# ---------------------------------------------------------------------------
+# mcp-infra — MCP servers de rede/SOC atrás de um gateway ContextForge
+#
+#   Cliente (Claude Code / IDE / agente)
+#        │  http://127.0.0.1:4444/servers/<id>/mcp   (JWT)
+#        ▼
+#   mcpgateway (ContextForge)  ──► zabbix-mcp  :8080/mcp
+#                              ──► wazuh-mcp   :3000/mcp
+#                              ──► rancher-mcp :8080/mcp
+#                              ──► glpi-mcp    :8080/mcp
+#                              ──► huawei-<svc> :8080/mcp  (9 serviços)
+#
+# Os MCP servers NÃO publicam porta no host: só existem na rede interna
+# `mcp-internal`. As credenciais de Zabbix/Wazuh/Rancher/GLPI ficam em cada
+# server, nunca no gateway.
+#
+#   cp .env.example .env && $EDITOR .env
+#   docker compose up -d --build
+#   ./bootstrap.sh
+# ---------------------------------------------------------------------------
 
-# =============================================================================
-#  Stack MCP Demo
-#  Serviços: redis | fake-api | mcp-fake-api
-# =============================================================================
+name: mcp-infra
+
+# A stack do RAGFlow vive em arquivo próprio — são 5 serviços com estado
+# pesado (Elasticsearch, MySQL, MinIO) e ciclo de vida independente do gateway.
+include:
+  - docker-compose.ragflow.yml
+
+networks:
+  mcp-internal:
+    driver: bridge
+    ipam:
+      config:
+        # Subnet fixa: é ela que entra no allowlist de SSRF do gateway.
+        - subnet: ${MCP_SUBNET:-172.28.240.0/24}
+
+volumes:
+  gw-pgdata:
+  gw-redisdata:
+  zabbix-assets:
+  zabbix-tls:
+  zabbix-templates:
+  zabbix-logs:
+
+x-huawei-base: &huawei-base
+  build:
+    context: ./huawei-mcp-server
+  image: huawei-mcp-server:local
+  restart: unless-stopped
+  networks: [mcp-internal]
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/health',timeout=4).status==200 else 1)"]
+    interval: 30s
+    timeout: 5s
+    retries: 3
+    start_period: 20s
+
+x-huawei-env: &huawei-env
+  HUAWEI_ACCESS_KEY: ${HUAWEI_ACCESS_KEY:-}
+  HUAWEI_SECRET_KEY: ${HUAWEI_SECRET_KEY:-}
+  HUAWEI_REGION: ${HUAWEI_REGION:-}
+  # 76% das operações trazem project_id na URL e o agente não tem como
+  # adivinhá-lo. Preenchido aqui como padrão; a chamada pode sobrescrever.
+  HUAWEI_PROJECT_ID: ${HUAWEI_PROJECT_ID:-}
+  HUAWEI_DOMAIN_ID: ${HUAWEI_DOMAIN_ID:-}
+  HUAWEI_VERIFY_SSL: ${HUAWEI_VERIFY_SSL:-true}
+  # Nuvem privada (Huawei Cloud Stack): domínio no lugar de myhuaweicloud.com
+  HUAWEI_ENDPOINT_OVERRIDE: ${HUAWEI_ENDPOINT_OVERRIDE:-}
+  HUAWEI_MCP_TOKEN: ${HUAWEI_MCP_TOKEN:-}
+  HUAWEI_MCP_READ_ONLY: ${HUAWEI_MCP_READ_ONLY:-true}
+  MCP_PORT: 8080
 
 services:
 
-  # ---------------------------------------------------------------------------
-  # Redis — Auth Store (JWTs por sessão MCP)
-  # ---------------------------------------------------------------------------
-  redis:
-    image: redis:7-alpine
-    container_name: redis
+  # ─────────────────────────────────────────────────────────────────────────
+  # Gateway: ContextForge (IBM) — federação, RBAC, auditoria, admin UI
+  # ─────────────────────────────────────────────────────────────────────────
+  mcpgateway:
+    image: ghcr.io/ibm/mcp-context-forge:v1.0.8
+    container_name: mcpgateway
     restart: unless-stopped
-    command: redis-server --save 60 1 --loglevel warning
-    volumes:
-      - redis-data:/data
+    networks: [mcp-internal]
+    # Só loopback. Para expor ao time, ponha um TLS terminator na frente.
+    ports:
+      - "${GATEWAY_BIND:-127.0.0.1}:${GATEWAY_PORT:-4444}:4444"
+    environment:
+      HOST: 0.0.0.0
+      PORT: 4444
+      APP_DOMAIN: ${GATEWAY_URL:-http://localhost:4444}
+
+      DATABASE_URL: postgresql+psycopg://mcp:${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}@gw-postgres:5432/mcp
+      MCPGATEWAY_SKIP_MIGRATIONS: "false"   # 1 réplica: o próprio gateway migra o schema
+      CACHE_TYPE: redis
+      REDIS_URL: redis://gw-redis:6379/0
+
+      # Segredos — gere com: openssl rand -hex 32
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?defina JWT_SECRET_KEY no .env}
+      AUTH_ENCRYPTION_SECRET: ${AUTH_ENCRYPTION_SECRET:?defina AUTH_ENCRYPTION_SECRET no .env}
+      AUTH_REQUIRED: "true"
+      EMAIL_AUTH_ENABLED: "true"
+      TOKEN_EXPIRY: ${TOKEN_EXPIRY:-10080}   # minutos (10080 = 7 dias)
+
+      PLATFORM_ADMIN_EMAIL: ${PLATFORM_ADMIN_EMAIL:?defina PLATFORM_ADMIN_EMAIL no .env}
+      PLATFORM_ADMIN_PASSWORD: ${PLATFORM_ADMIN_PASSWORD:?defina PLATFORM_ADMIN_PASSWORD no .env}
+      PLATFORM_ADMIN_FULL_NAME: ${PLATFORM_ADMIN_FULL_NAME:-Platform Administrator}
+      BASIC_AUTH_USER: ${BASIC_AUTH_USER:-admin}
+      BASIC_AUTH_PASSWORD: ${BASIC_AUTH_PASSWORD:?defina BASIC_AUTH_PASSWORD no .env}
+
+      MCPGATEWAY_UI_ENABLED: "true"
+      MCPGATEWAY_ADMIN_API_ENABLED: "true"
+      SECURE_COOKIES: ${SECURE_COOKIES:-false}   # true quando estiver atrás de HTTPS
+
+      # SSRF: proteção continua ligada; abrimos exceção apenas para a rede
+      # interna onde vivem os MCP servers. Formato JSON (pydantic-settings).
+      SSRF_ALLOWED_NETWORKS: '["${MCP_SUBNET:-172.28.240.0/24}"]'
+
+      LOG_LEVEL: ${GATEWAY_LOG_LEVEL:-INFO}
+      GUNICORN_WORKERS: ${GATEWAY_WORKERS:-4}
+
+      # Auditoria distribuída — descomente apontando para seu coletor OTLP
+      # OTEL_ENABLE_OBSERVABILITY: "true"
+      # OTEL_SERVICE_NAME: mcp-gateway-soc
+      # OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+    depends_on:
+      gw-postgres:
+        condition: service_healthy
+      gw-redis:
+        condition: service_started
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD", "python3", "-c", "import urllib.request,json,sys; d=json.loads(urllib.request.urlopen('http://localhost:4444/health',timeout=5).read()); sys.exit(0 if d.get('status')=='healthy' else 1)"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+  gw-postgres:
+    image: postgres:17-alpine
+    container_name: gw-postgres
+    restart: unless-stopped
+    networks: [mcp-internal]
+    environment:
+      POSTGRES_USER: mcp
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}
+      POSTGRES_DB: mcp
+    volumes:
+      - gw-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mcp -d mcp"]
       interval: 10s
       timeout: 5s
-      retries: 5
-    networks:
-      - mcp-net
+      retries: 10
+      start_period: 20s
 
-  # ---------------------------------------------------------------------------
-  # Fake API — backend REST simulado (auth + clientes)
-  # ---------------------------------------------------------------------------
-  fake-api:
-    build:
-      context: ./fake-api
-      dockerfile: Dockerfile
-    container_name: fake-api
+  gw-redis:
+    image: redis:8-alpine
+    container_name: gw-redis
     restart: unless-stopped
-    environment:
-      JWT_SECRET: ${FAKE_API_JWT_SECRET:-fake-api-jwt-secret}
-      JWT_TTL: ${JWT_TTL:-3600}
-    healthcheck:
-      test: ["CMD", "curl", "-sf", "http://localhost:9000/health"]
-      interval: 15s
-      timeout: 5s
-      retries: 5
-    networks:
-      - mcp-net
-    # Não expõe porta externamente — acesso apenas interno pela mcp-net
-    # Para debug, descomente:
-    # ports:
-    #   - "9000:9000"
+    networks: [mcp-internal]
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - gw-redisdata:/data
 
-  # ---------------------------------------------------------------------------
-  # MCP Fake API — bridge MCP ↔ fake-api, gerencia JWT no Redis
-  # ---------------------------------------------------------------------------
-  mcp-fake-api:
+  # ─────────────────────────────────────────────────────────────────────────
+  # MCP servers — apenas na rede interna, sem porta publicada
+  # ─────────────────────────────────────────────────────────────────────────
+
+  zabbix-mcp:
     build:
-      context: ./mcp-fake-api
-      dockerfile: Dockerfile
-    container_name: mcp-fake-api
+      context: ./zabbix-mcp-server
+    image: zabbix-mcp-server:local
+    container_name: zabbix-mcp
     restart: unless-stopped
+    networks: [mcp-internal]
+    command: ["--config", "/etc/zabbix-mcp/config.toml", "--host", "0.0.0.0", "--port", "8080"]
     environment:
-      APP_TOKEN:    ${APP_TOKEN:-meu-app-token-secreto}
-      REDIS_URL:    redis://redis:6379/0
-      FAKE_API_URL: http://fake-api:9000
-      JWT_TTL:      ${JWT_TTL:-3600}
-    depends_on:
-      redis:
-        condition: service_healthy
-      fake-api:
-        condition: service_healthy
+      # config.toml já traz auth_token = "${MCP_AUTH_TOKEN}" descomentado
+      MCP_AUTH_TOKEN: ${ZABBIX_MCP_TOKEN:?defina ZABBIX_MCP_TOKEN no .env}
+      ADMIN_PORT: 9090
+    volumes:
+      - ./zabbix-mcp-server/config.toml:/etc/zabbix-mcp/config.toml:ro
+      - zabbix-assets:/etc/zabbix-mcp/assets
+      - zabbix-tls:/etc/zabbix-mcp/tls
+      - zabbix-templates:/etc/zabbix-mcp/templates
+      - zabbix-logs:/var/log/zabbix-mcp
     healthcheck:
-      test: ["CMD", "curl", "-sf", "http://localhost:8000/health"]
-      interval: 15s
+      test: ["CMD", "/opt/zabbix-mcp/venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')"]
+      interval: 30s
       timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  wazuh-mcp:
+    build:
+      context: ./Wazuh-MCP-Server
+      target: production          # pula o stage de scan do Trivy
+    image: wazuh-mcp-server:local
+    container_name: wazuh-mcp
+    restart: unless-stopped
+    networks: [mcp-internal]
+    env_file:
+      - path: ./Wazuh-MCP-Server/.env
+        required: false
+    environment:
+      WAZUH_HOST: ${WAZUH_HOST:?defina WAZUH_HOST no .env}
+      WAZUH_PORT: ${WAZUH_PORT:-55000}
+      WAZUH_USER: ${WAZUH_USER:?defina WAZUH_USER no .env}
+      WAZUH_PASS: ${WAZUH_PASS:?defina WAZUH_PASS no .env}
+      WAZUH_VERIFY_SSL: ${WAZUH_VERIFY_SSL:-true}
+      MCP_HOST: 0.0.0.0
+      MCP_PORT: 3000
+      ENVIRONMENT: production
+      AUTH_MODE: bearer
+      AUTH_SECRET_KEY: ${WAZUH_AUTH_SECRET_KEY:?defina WAZUH_AUTH_SECRET_KEY no .env}
+      MCP_API_KEY: ${WAZUH_MCP_API_KEY:?defina WAZUH_MCP_API_KEY no .env}
+      MCP_API_KEY_SCOPES: ${WAZUH_MCP_API_KEY_SCOPES:-wazuh:read}
+      TOKEN_LIFETIME_HOURS: ${WAZUH_TOKEN_LIFETIME_HOURS:-24}
+      ALLOWED_ORIGINS: ${WAZUH_ALLOWED_ORIGINS:-}
+      # Indexer (OpenSearch): as tools de busca de alertas dependem disto.
+      # Declarado aqui de propósito — depender só do env_file opcional deixava
+      # a configuração sumir em silêncio se o arquivo faltasse.
+      WAZUH_INDEXER_HOST: ${WAZUH_INDEXER_HOST:?defina WAZUH_INDEXER_HOST no .env}
+      WAZUH_INDEXER_PORT: ${WAZUH_INDEXER_PORT:-9200}
+      WAZUH_INDEXER_USER: ${WAZUH_INDEXER_USER:?defina WAZUH_INDEXER_USER no .env}
+      WAZUH_INDEXER_PASS: ${WAZUH_INDEXER_PASS:?defina WAZUH_INDEXER_PASS no .env}
+      WAZUH_INDEXER_SSL: ${WAZUH_INDEXER_SSL:-true}
+      WAZUH_INDEXER_VERIFY_SSL: ${WAZUH_INDEXER_VERIFY_SSL:-false}
+      LOG_LEVEL: ${WAZUH_LOG_LEVEL:-INFO}
+    healthcheck:
+      test: ["CMD", "curl", "-f", "--max-time", "5", "http://127.0.0.1:3000/health"]
+      interval: 30s
+      timeout: 10s
       retries: 5
-    networks:
-      - mcp-net
-    ports:
-      - "8000:8000"
+      start_period: 45s
 
-# =============================================================================
-# Volumes e Redes
-# =============================================================================
-volumes:
-  redis-data:
-  gateway-data:
+  rancher-mcp:
+    build:
+      context: ./rancher-mcp-server
+    image: rancher-mcp-server:local
+    container_name: rancher-mcp
+    restart: unless-stopped
+    networks: [mcp-internal]
+    environment:
+      RANCHER_MCP_RANCHER_SERVER_URL: ${RANCHER_MCP_RANCHER_SERVER_URL:?defina RANCHER_MCP_RANCHER_SERVER_URL no .env}
+      RANCHER_MCP_RANCHER_TOKEN: ${RANCHER_MCP_RANCHER_TOKEN:?defina RANCHER_MCP_RANCHER_TOKEN no .env}
+      RANCHER_MCP_TLS_INSECURE: ${RANCHER_MCP_TLS_INSECURE:-false}
+      RANCHER_MCP_TRANSPORT: http
+      RANCHER_MCP_PORT: 8080
+      RANCHER_MCP_LOG_LEVEL: ${RANCHER_MCP_LOG_LEVEL:-2}
+      # read-only por padrão: o gateway não deve expor escrita em cluster para o SOC
+      RANCHER_MCP_READ_ONLY: ${RANCHER_MCP_READ_ONLY:-true}
+      RANCHER_MCP_DISABLE_DESTRUCTIVE: ${RANCHER_MCP_DISABLE_DESTRUCTIVE:-true}
+      RANCHER_MCP_SHOW_SENSITIVE_DATA: "false"
+      RANCHER_MCP_TOOLSETS: ${RANCHER_MCP_TOOLSETS:-rancher,kubernetes,fleet}
 
-networks:
-  mcp-net:
-    driver: bridge
+  glpi-mcp:
+    build:
+      context: ./glpi-mcp-server
+    image: glpi-mcp-server:local
+    container_name: glpi-mcp
+    restart: unless-stopped
+    networks: [mcp-internal]
+    environment:
+      GLPI_URL: ${GLPI_URL:?defina GLPI_URL no .env}
+      # 10 = API legada (/apirest.php), 11 = API v2 (/api.php). Em "auto" o
+      # servidor deduz pela credencial presente e recusa se houver as duas.
+      GLPI_API_FLAVOR: ${GLPI_API_FLAVOR:-auto}
+      GLPI_VERIFY_SSL: ${GLPI_VERIFY_SSL:-true}
+      # GLPI 10
+      GLPI_APP_TOKEN: ${GLPI_APP_TOKEN:-}
+      GLPI_USER_TOKEN: ${GLPI_USER_TOKEN:-}
+      # GLPI 11
+      GLPI_OAUTH_CLIENT_ID: ${GLPI_OAUTH_CLIENT_ID:-}
+      GLPI_OAUTH_CLIENT_SECRET: ${GLPI_OAUTH_CLIENT_SECRET:-}
+      GLPI_OAUTH_USER: ${GLPI_OAUTH_USER:-}
+      GLPI_OAUTH_PASSWORD: ${GLPI_OAUTH_PASSWORD:-}
+      # Bearer entre gateway e glpi-mcp
+      GLPI_MCP_TOKEN: ${GLPI_MCP_TOKEN:?defina GLPI_MCP_TOKEN no .env}
+      # read-only por padrão, como o rancher-mcp. Abrir isto expõe abertura e
+      # alteração de chamado ao perfil soc-ops. Só mude com intenção.
+      GLPI_MCP_READ_ONLY: ${GLPI_MCP_READ_ONLY:-true}
+      # Exceção nomeada ao read-only: libera SÓ a abertura de chamado, para o
+      # SOC registrar ocorrência a partir de um alerta. Atualizar, encerrar e
+      # remover continuam fora.
+      GLPI_MCP_ALLOW_TICKET_CREATE: ${GLPI_MCP_ALLOW_TICKET_CREATE:-false}
+      GLPI_MCP_ALLOW_DELETE: ${GLPI_MCP_ALLOW_DELETE:-false}
+      GLPI_MAX_LIMIT: ${GLPI_MAX_LIMIT:-200}
+      MCP_HOST: 0.0.0.0
+      MCP_PORT: 8080
+      LOG_LEVEL: ${GLPI_LOG_LEVEL:-INFO}
+    healthcheck:
+      # /health não toca no GLPI: prontidão real fica em /ready, e usá-la aqui
+      # reiniciaria o container em looping toda vez que o GLPI caísse.
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/health',timeout=4).status==200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Huawei Cloud — uma imagem, um container por serviço.
+  #
+  # O upstream publica um servidor por produto (174 deles). Empacotamos uma
+  # imagem só: HUAWEI_MCP_SERVICE escolhe qual sobe, e os specs de todos
+  # viajam juntos. Trocar de serviço é mudar variável, não reconstruir.
+  #
+  # HUAWEI_MCP_READ_ONLY=true é o padrão e a trava é DETERMINÍSTICA: cada
+  # operação do OpenAPI traz o verbo HTTP em "x-method", e o que não for
+  # GET/HEAD não vira tool. Não há heurística de nome envolvida.
+  # ─────────────────────────────────────────────────────────────────────────
+
+  huawei-ecs:                      # computação — instâncias, flavors, grupos
+    profiles: [\"huawei\"]
+    <<: *huawei-base
+    container_name: huawei-ecs
+    environment:
+      <<: *huawei-env
+      HUAWEI_MCP_SERVICE: ecs
+
+  huawei-evs:                      # disco — volumes e snapshots
+    profiles: [\"huawei\"]
+    <<: *huawei-base
+    container_name: huawei-evs
+    environment:
+      <<: *huawei-env
+      HUAWEI_MCP_SERVICE: evs
+
+  huawei-vpc:                      # rede — VPCs, subnets, security groups
+    profiles: [\"huawei\"]
+    <<: *huawei-base
+    container_name: huawei-vpc
+    environment:
+      <<: *huawei-env
+      HUAWEI_MCP_SERVICE: vpc
+
+  huawei-eip:                      # IPs elásticos e bandwidth
+    profiles: [\"huawei\"]
+    <<: *huawei-base
+    container_name: huawei-eip
+    environment:
+      <<: *huawei-env
+      HUAWEI_MCP_SERVICE: eip
+
+  huawei-elb:                      # balanceadores de carga
+    profiles: [\"huawei\"]
+    <<: *huawei-base
+    container_name: huawei-elb
+    environment:
+      <<: *huawei-env
+      HUAWEI_MCP_SERVICE: elb
+
+  huawei-cce:                      # Kubernetes gerenciado
+    profiles: [\"huawei\"]
+    <<: *huawei-base
+    container_name: huawei-cce
+    environment:
+      <<: *huawei-env
+      HUAWEI_MCP_SERVICE: cce
+
+  huawei-swr:                      # registry de imagens
+    profiles: [\"huawei\"]
+    <<: *huawei-base
+    container_name: huawei-swr
+    environment:
+      <<: *huawei-env
+      HUAWEI_MCP_SERVICE: swr
+
+  huawei-ces:                      # métricas (Cloud Eye)
+    profiles: [\"huawei\"]
+    <<: *huawei-base
+    container_name: huawei-ces
+    environment:
+      <<: *huawei-env
+      HUAWEI_MCP_SERVICE: ces
+
+  huawei-lts:                      # logs (Log Tank Service)
+    profiles: [\"huawei\"]
+    <<: *huawei-base
+    container_name: huawei-lts
+    environment:
+      <<: *huawei-env
+      HUAWEI_MCP_SERVICE: lts

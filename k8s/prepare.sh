@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# ---------------------------------------------------------------------------
+# k8s/prepare.sh — deixa os manifestos prontos para aplicar:
+#   1. copia classify-tools.py e soc-n1.allowlist para k8s/bootstrap/
+#      (kustomize não lê arquivo fora do próprio diretório)
+#   2. injeta nos Deployments as tags publicadas em images.lock
+#
+# Rode depois de ./build-push.sh e sempre que a allowlist mudar.
+# ---------------------------------------------------------------------------
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+[[ -f images.lock ]] || { echo "ERRO: images.lock não existe. Rode ./build-push.sh antes."; exit 1; }
+
+echo "==> sincronizando assets do bootstrap"
+cp classify-tools.py k8s/bootstrap/classify-tools.py
+if [[ -f soc-n1.allowlist ]]; then
+  cp soc-n1.allowlist k8s/bootstrap/soc-n1.allowlist
+  echo "    soc-n1.allowlist: $(grep -vc '^#' soc-n1.allowlist) tools"
+else
+  echo "    AVISO: soc-n1.allowlist não existe — o Job vai gerar por heurística."
+fi
+
+echo "==> injetando tags das imagens"
+while IFS='=' read -r name img; do
+  case "$name" in
+    zabbix-mcp)  f=k8s/30-mcp-zabbix.yaml  ;;
+    wazuh-mcp)   f=k8s/31-mcp-wazuh.yaml   ;;
+    rancher-mcp) f=k8s/32-mcp-rancher.yaml ;;
+    glpi-mcp)    f=k8s/33-mcp-glpi.yaml    ;;
+    huawei-mcp)  f=k8s/34-mcp-huawei.yaml  ;;
+    *) continue ;;
+  esac
+  # substitui a linha inteira da imagem, seja REPLACE_ME ou uma tag anterior
+  sed -i -E "s#(^ *image: ).*/${name}:.*#\1${img}#" "$f"
+  printf '    %-14s %s\n' "$name" "$img"
+done < images.lock
+
+# Imagens de terceiros: só reescreve para o Harbor se ./build-push.sh --mirror
+# tiver sido usado. Sem espelho, os manifestos seguem apontando para upstream.
+if grep -q '^mirror:' images.lock; then
+  echo "==> reescrevendo imagens de terceiros para o Harbor (espelho detectado)"
+  while IFS='=' read -r key img; do
+    [[ "$key" == mirror:* ]] || continue
+    src="${key#mirror:}"
+    case "$src" in
+      mcp-context-forge:*) pat="ghcr.io/ibm/mcp-context-forge:[^ ]*" ;;
+      postgres:*)          pat="postgres:[0-9][^ ]*" ;;
+      redis:*)             pat="redis:[0-9][^ ]*" ;;
+      *) continue ;;
+    esac
+    sed -i -E "s#(^ *image: )${pat}#\1${img}#" k8s/*.yaml
+    printf '    %-24s -> %s\n' "$src" "$img"
+  done < images.lock
+fi
+
+echo
+echo "==> imagens referenciadas agora:"
+grep -rhE "^ *image: " k8s/*.yaml | sed 's/^ */    /' | sort -u
+if grep -rq "REPLACE_ME" k8s/*.yaml; then
+  echo
+  echo "AVISO: ainda há REPLACE_ME nos manifestos — alguma imagem não foi publicada."
+fi

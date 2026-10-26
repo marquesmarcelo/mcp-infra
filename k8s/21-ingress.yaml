@@ -1,0 +1,53 @@
+# Publicação do gateway. Modelado no ingress do ArgoCD deste cluster:
+# ingressClassName nginx + Secret TLS pré-existente (secret-tls-dpu-ca),
+# sem cert-manager.
+#
+# ATENÇÃO: Secret TLS é escopado por namespace. O secret-tls-dpu-ca existe em
+# argo-cd; precisa existir TAMBÉM em mcp-infra, senão o nginx serve o
+# certificado padrão dele e o navegador acusa certificado inválido — falha
+# silenciosa, o Ingress fica "funcionando". Veja k8s/README.md.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: mcpgateway
+  namespace: mcp-infra
+  annotations:
+    # Força HTTPS, como no padrão do cluster.
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+
+    # NÃO usar backend-protocol: HTTPS aqui. O ArgoCD precisa porque o servidor
+    # dele fala TLS; o ContextForge serve HTTP puro na 4444 — declarar HTTPS
+    # quebraria a conexão.
+
+    # ---- crítico para MCP ----
+    # O transporte streamable-HTTP usa SSE. Com o buffer do nginx ligado (que é
+    # o padrão), a resposta fica presa no proxy e o cliente trava esperando um
+    # evento que nunca chega. Estas três anotações são o que faz o MCP
+    # funcionar publicado.
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+
+    nginx.ingress.kubernetes.io/proxy-body-size: "16m"
+
+    # Ao subir replicas > 1, descomente para grudar a sessão MCP numa réplica:
+    # nginx.ingress.kubernetes.io/affinity: "cookie"
+    # nginx.ingress.kubernetes.io/session-cookie-name: "mcpgw"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - hml-mcp-infra.dpu.def.br
+      secretName: secret-tls-dpu-ca
+  rules:
+    - host: hml-mcp-infra.dpu.def.br
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: mcpgateway
+                port:
+                  number: 4444

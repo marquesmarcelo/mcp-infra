@@ -1,0 +1,72 @@
+From d85122a8992727d709cd82a1db1f1568bb5b6025 Mon Sep 17 00:00:00 2001
+From: Francisco Marcelo <marques.marcelo@gmail.com>
+Date: Thu, 20 Aug 2026 11:56:47 -0300
+Subject: [PATCH 1/2] fix(sse): stop emitting non-spec JSON-RPC notifications
+
+The SSE stream sent three methods that do not exist in the MCP spec:
+notifications/session, notifications/capabilities and notifications/ping.
+Spec-compliant clients (official Python/TypeScript SDKs, IBM ContextForge)
+reject each one with a ServerNotification validation error, flooding client
+logs on every connection.
+
+The data was already available through standard channels: the session id
+travels in the Mcp-Session-Id header and capabilities come from initialize.
+MCP also defines ping as a request (carrying an id), not a notification, so
+the keepalive is now an SSE comment line, which never reaches the client's
+JSON-RPC layer.
+---
+ src/wazuh_mcp_server/server.py | 36 +++++++++++++---------------------
+ 1 file changed, 14 insertions(+), 22 deletions(-)
+
+diff --git a/src/wazuh_mcp_server/server.py b/src/wazuh_mcp_server/server.py
+index 283e3e5..a81fafe 100644
+--- a/src/wazuh_mcp_server/server.py
++++ b/src/wazuh_mcp_server/server.py
+@@ -2755,30 +2755,22 @@ async def generate_sse_events(session: MCPSession, event_id_counter: int = 0, tr
+         event_id += 1
+         yield f"id: {event_id}\nretry: 3000\ndata: \n\n"
+ 
+-        # Send session info as a JSON-RPC notification
+-        event_id += 1
+-        session_notification = {"jsonrpc": "2.0", "method": "notifications/session", "params": session.to_dict()}
+-        yield f"id: {event_id}\nevent: message\ndata: {json.dumps(session_notification)}\n\n"
+-
+-        # Send capabilities notification
+-        event_id += 1
+-        capabilities_notification = {
+-            "jsonrpc": "2.0",
+-            "method": "notifications/capabilities",
+-            "params": {"tools": True, "resources": True, "prompts": True, "logging": True},
+-        }
+-        yield f"id: {event_id}\nevent: message\ndata: {json.dumps(capabilities_notification)}\n\n"
+-
+-        # Send periodic keepalive (ping) to maintain connection
++        # NOTE: no "notifications/session" or "notifications/capabilities" here.
++        # Neither method exists in the MCP specification, so every spec-compliant
++        # client (the official Python/TypeScript SDKs included) rejects them with
++        # a ServerNotification validation error. The information is already
++        # delivered through the standard channels: the session id travels in the
++        # Mcp-Session-Id response header, and capabilities are returned by
++        # "initialize". Sending them here only produced client-side log noise.
++        logger.debug(f"SSE stream opened for session {session.session_id}")
++
++        # Keepalive. MCP defines "ping" as a REQUEST (it carries an id and
++        # expects a response), not a notification -- "notifications/ping" is not
++        # a valid method. An SSE comment line keeps the connection warm through
++        # proxies without ever reaching the client's JSON-RPC layer.
+         while True:
+-            event_id += 1
+-            ping_notification = {
+-                "jsonrpc": "2.0",
+-                "method": "notifications/ping",
+-                "params": {"timestamp": datetime.now(timezone.utc).isoformat()},
+-            }
+-            yield f"id: {event_id}\nevent: message\ndata: {json.dumps(ping_notification)}\n\n"
+             await asyncio.sleep(30)
++            yield ": keepalive\n\n"
+     except (asyncio.CancelledError, GeneratorExit):
+         logger.debug(f"SSE connection closed for session {session.session_id}")
+     finally:
+-- 
+2.43.0
+

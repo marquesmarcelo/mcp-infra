@@ -1,0 +1,46 @@
+# Registra os MCP servers no gateway e (re)cria os virtual servers soc-n1 /
+# soc-ops. Idempotente: rode de novo a cada atualização de imagem ou da
+# allowlist. Use a imagem do ContextForge — ela traz o util de emissão de JWT.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: mcp-bootstrap
+  namespace: mcp-infra
+spec:
+  backoffLimit: 3
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels: {role: mcp-maintenance}
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: bootstrap
+          image: ghcr.io/ibm/mcp-context-forge:v1.0.8
+          command: ["python3", "/config/bootstrap.py"]
+          env:
+            - name: GATEWAY_URL
+              value: "http://mcpgateway:4444"
+            - name: PLATFORM_ADMIN_EMAIL
+              valueFrom: {configMapKeyRef: {name: mcp-gateway-config, key: PLATFORM_ADMIN_EMAIL}}
+            - name: APP_DOMAIN
+              valueFrom: {configMapKeyRef: {name: mcp-gateway-config, key: APP_DOMAIN}}
+            - name: JWT_SECRET_KEY
+              valueFrom: {secretKeyRef: {name: mcp-gateway-secrets, key: JWT_SECRET_KEY}}
+            - name: ZABBIX_MCP_TOKEN
+              valueFrom: {secretKeyRef: {name: mcp-zabbix-secrets, key: MCP_AUTH_TOKEN}}
+            - name: WAZUH_MCP_API_KEY
+              valueFrom: {secretKeyRef: {name: mcp-wazuh-secrets, key: MCP_API_KEY}}
+            - name: GLPI_MCP_TOKEN
+              valueFrom: {secretKeyRef: {name: mcp-glpi-secrets, key: GLPI_MCP_TOKEN}}
+            - name: HUAWEI_MCP_TOKEN
+              valueFrom: {secretKeyRef: {name: mcp-huawei-secrets, key: HUAWEI_MCP_TOKEN}}
+          volumeMounts:
+            - {name: scripts, mountPath: /config}
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits:   {memory: 512Mi}
+      volumes:
+        - name: scripts
+          configMap:
+            name: mcp-bootstrap-scripts

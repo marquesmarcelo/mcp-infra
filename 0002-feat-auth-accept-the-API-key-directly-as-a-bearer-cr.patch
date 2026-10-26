@@ -1,0 +1,59 @@
+From 2ce080a699c2652fd2594e565f0d215e5bfaf77f Mon Sep 17 00:00:00 2001
+From: Francisco Marcelo <marques.marcelo@gmail.com>
+Date: Thu, 20 Aug 2026 17:29:35 -0300
+Subject: [PATCH 2/2] feat(auth): accept the API key directly as a bearer
+ credential
+
+The only way past verify_bearer_token was a JWT from /auth/token, and
+create_access_token() hardcodes that JWT to 24h -- the expires_delta argument
+is never passed on that path, so TOKEN_LIFETIME_HOURS is silently ignored.
+
+Any long-lived client (an MCP gateway federating this server, for example) was
+therefore forced to run a refresh job purely to stay connected, and a missed
+refresh dropped the integration with no signal.
+
+The API key is already a first-class credential here: hashed at rest, compared
+in constant time, and carrying its own scopes. Accepting it directly grants no
+extra privilege -- the AuthToken is built from the key's own scopes, so a
+read-only key stays read-only.
+---
+ src/wazuh_mcp_server/auth.py | 23 +++++++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+diff --git a/src/wazuh_mcp_server/auth.py b/src/wazuh_mcp_server/auth.py
+index 306dc80..d69f71e 100644
+--- a/src/wazuh_mcp_server/auth.py
++++ b/src/wazuh_mcp_server/auth.py
+@@ -332,6 +332,29 @@ async def verify_bearer_token(authorization: str) -> AuthToken:
+ 
+     token = authorization[7:]  # Remove "Bearer " prefix
+ 
++    # API key used directly as the bearer credential (wazuh_* tokens).
++    #
++    # Without this, the only way in is a JWT from /auth/token, which
++    # create_access_token() hardcodes to 24h -- TOKEN_LIFETIME_HOURS is ignored
++    # on that path. That forces every long-lived client (an MCP gateway, for
++    # example) to run a refresh job just to stay connected, and a missed refresh
++    # silently drops the integration.
++    #
++    # The API key is already a first-class credential here: it is hashed at
++    # rest, compared in constant time, and carries its own scopes. Accepting it
++    # directly adds no privilege -- the scopes below are the key's own, so a
++    # read-only key stays read-only.
++    if token.startswith("wazuh_"):
++        key_obj = auth_manager.validate_api_key(token)
++        if key_obj:
++            return AuthToken(
++                token=token,
++                api_key_id=key_obj.id,
++                created_at=datetime.now(timezone.utc),
++                scopes=key_obj.scopes or ["wazuh:read"],
++            )
++        raise ValueError("Invalid API key")
++
+     # First, try session token validation (wst_* tokens)
+     if token.startswith("wst_"):
+         token_obj = auth_manager.validate_token(token)
+-- 
+2.43.0
+

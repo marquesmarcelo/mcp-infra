@@ -1,0 +1,24 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: mcp-infra
+resources:
+- 00-namespace.yaml
+- 10-postgres.yaml
+- 11-redis.yaml
+- 20-gateway.yaml
+- 21-ingress.yaml
+- 30-mcp-zabbix.yaml
+- 31-mcp-wazuh.yaml
+- 32-mcp-rancher.yaml
+- 33-mcp-glpi.yaml
+- 34-mcp-huawei.yaml
+- 40-networkpolicy.yaml
+- 50-bootstrap-job.yaml
+- 35-ragflow.yaml
+- 36-mcp-openvas.yaml
+configMapGenerator:
+- name: mcp-bootstrap-scripts
+  files:
+  - bootstrap/bootstrap.py
+  - bootstrap/classify-tools.py
+  - bootstrap/soc-n1.allowlist
