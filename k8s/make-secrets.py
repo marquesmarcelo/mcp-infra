@@ -42,6 +42,11 @@ if not (root.get("WAZUH_INDEXER_HOST") or wazuh.get("WAZUH_INDEXER_HOST")):
     print("AVISO: WAZUH_INDEXER_HOST não definido. O wazuh-mcp sobe, mas as tools\n"
           "       de busca de alertas/eventos no índice não vão funcionar.", file=sys.stderr)
 
+if not (root.get("NETBOX_URL") and root.get("NETBOX_TOKEN") and root.get("NETBOX_MCP_TOKEN")):
+    print("AVISO: NETBOX_URL/NETBOX_TOKEN/NETBOX_MCP_TOKEN incompletos. O Secret sai\n"
+          "       vazio e o netbox-mcp fica em CrashLoop. Remova 37-mcp-netbox.yaml\n"
+          "       do kustomization.yaml se não for usar NetBox.", file=sys.stderr)
+
 tem_glpi10 = root.get("GLPI_APP_TOKEN") or root.get("GLPI_USER_TOKEN")
 tem_glpi11 = root.get("GLPI_OAUTH_CLIENT_ID") and root.get("GLPI_OAUTH_CLIENT_SECRET")
 if not (tem_glpi10 or tem_glpi11):
@@ -160,6 +165,14 @@ blocks = [
         "GVM_TLS":           root.get("OPENVAS_GVM_TLS", "true"),
         "GVM_TLS_NO_VERIFY": root.get("OPENVAS_GVM_TLS_NO_VERIFY", ""),
         "MCP_API_KEYS":      root.get("OPENVAS_MCP_API_KEYS", ""),
+    }.items() if v != ""}),
+    secret("mcp-netbox-secrets", {k: v for k, v in {
+        "NETBOX_URL":   root.get("NETBOX_URL", ""),
+        "NETBOX_TOKEN": root.get("NETBOX_TOKEN", ""),
+        # O container lê MCP_AUTH_TOKEN; no .env a variável segue o padrão
+        # <SISTEMA>_MCP_TOKEN dos outros, como em ZABBIX_MCP_TOKEN.
+        "MCP_AUTH_TOKEN": root.get("NETBOX_MCP_TOKEN", ""),
+        "VERIFY_SSL":   root.get("NETBOX_VERIFY_SSL", "true"),
     }.items() if v != ""}),
     secret("mcp-rancher-secrets", {
         "RANCHER_MCP_RANCHER_SERVER_URL": root["RANCHER_MCP_RANCHER_SERVER_URL"],

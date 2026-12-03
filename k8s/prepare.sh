@@ -13,9 +13,20 @@ cd "$(dirname "$0")/.."
 [[ -f images.lock ]] || { echo "ERRO: images.lock não existe. Rode ./build-push.sh antes."; exit 1; }
 
 echo "==> sincronizando assets do bootstrap"
-cp classify-tools.py k8s/bootstrap/classify-tools.py
+# Os dois arquivos em k8s/bootstrap/ são GERADOS daqui. Ficam versionados só
+# porque o configMapGenerator do kustomize não lê fora do próprio diretório —
+# e por isso envelhecem em silêncio se este script não rodar. O cabeçalho
+# abaixo existe para que ninguém os edite à mão achando que são a fonte.
+# O shebang tem de continuar na linha 1, então o aviso entra depois dele.
+{ head -n 1 classify-tools.py
+  echo "# GERADO por k8s/prepare.sh a partir de ../../classify-tools.py — NÃO EDITE."
+  echo "# Edite o da raiz e rode ./k8s/prepare.sh de novo."
+  tail -n +2 classify-tools.py; } > k8s/bootstrap/classify-tools.py
+chmod +x k8s/bootstrap/classify-tools.py
 if [[ -f soc-n1.allowlist ]]; then
-  cp soc-n1.allowlist k8s/bootstrap/soc-n1.allowlist
+  { echo "# GERADO por k8s/prepare.sh a partir de ../../soc-n1.allowlist — NÃO EDITE."
+    echo "# Edite o da raiz e rode ./k8s/prepare.sh de novo."
+    cat soc-n1.allowlist; } > k8s/bootstrap/soc-n1.allowlist
   echo "    soc-n1.allowlist: $(grep -vc '^#' soc-n1.allowlist) tools"
 else
   echo "    AVISO: soc-n1.allowlist não existe — o Job vai gerar por heurística."
@@ -47,6 +58,7 @@ if grep -q '^mirror:' images.lock; then
       mcp-context-forge:*) pat="ghcr.io/ibm/mcp-context-forge:[^ ]*" ;;
       postgres:*)          pat="postgres:[0-9][^ ]*" ;;
       redis:*)             pat="redis:[0-9][^ ]*" ;;
+      netbox-mcp:*)        pat="netboxlabs/netbox-mcp-server:[^ ]*" ;;
       *) continue ;;
     esac
     sed -i -E "s#(^ *image: )${pat}#\1${img}#" k8s/*.yaml

@@ -1,0 +1,82 @@
+# ---------------------------------------------------------------------------
+# NetBox — fonte de verdade de DCIM/IPAM.
+#
+# Imagem OFICIAL da NetBox Labs (netboxlabs/netbox-mcp-server), publicada no
+# Docker Hub a cada release, multi-arch e assinada com cosign. Não passa pelo
+# build-push.sh: não há fork nem patch nosso, é pull direto. Veja "Upstreams"
+# no README.md.
+#
+# O servidor é read-only por construção — não existe tool de escrita no código,
+# não é um flag que se possa virar. Por isso não há aqui o par
+# READ_ONLY/DISABLE_DESTRUCTIVE dos manifestos de Rancher e GLPI.
+#
+# O token do NetBox deve ser de leitura (NetBox: token com "Write enabled"
+# DESMARCADO), pela mesma razão dos outros servidores: a trava do lado do MCP
+# não substitui a permissão na origem.
+apiVersion: v1
+kind: Service
+metadata: {name: netbox-mcp, namespace: mcp-infra}
+spec:
+  selector: {app: netbox-mcp}
+  ports: [{name: http, port: 8000, targetPort: 8000}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: netbox-mcp, namespace: mcp-infra}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: netbox-mcp}}
+  template:
+    metadata:
+      # role: mcp-backend é o que a NetworkPolicy de 40-networkpolicy.yaml
+      # casa para só aceitar tráfego do gateway.
+      labels: {app: netbox-mcp, role: mcp-backend}
+    spec:
+      containers:
+        - name: netbox-mcp
+          image: harbor-internal.dpu.def.br/mcp-infra/netbox-mcp:1.5.0
+          ports: [{name: http, containerPort: 8000}]
+          env:
+            # stdio não funciona em container; o gateway federa /mcp por HTTP.
+            - {name: TRANSPORT, value: http}
+            - {name: HOST, value: "0.0.0.0"}
+            - {name: PORT, value: "8000"}
+            - {name: LOG_LEVEL, value: INFO}
+          # NETBOX_URL, NETBOX_TOKEN, MCP_AUTH_TOKEN e VERIFY_SSL.
+          #
+          # MCP_AUTH_TOKEN é obrigatório: sem ele o transporte HTTP não tem
+          # autenticação NENHUMA, e com HOST=0.0.0.0 qualquer pod que alcance
+          # a porta leria todo o NetBox que o token permitir. A NetworkPolicy
+          # é a primeira barreira; o bearer é a segunda.
+          envFrom:
+            - secretRef: {name: mcp-netbox-secrets}
+          # Probes de TCP, não de HTTP: este servidor não expõe endpoint de
+          # health sem credencial — o único caminho é /mcp, que responde 401
+          # sem o bearer e 503 quando o NetBox está inalcançável. Um httpGet
+          # aqui reprovaria sempre (401) ou derrubaria o pod em looping toda
+          # vez que o NetBox caísse (503), que é o erro que o comentário do
+          # glpi-mcp no docker-compose.yml descreve.
+          readinessProbe:
+            tcpSocket: {port: 8000}
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          livenessProbe:
+            tcpSocket: {port: 8000}
+            initialDelaySeconds: 40
+            periodSeconds: 30
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits:   {memory: 512Mi}
+          securityContext:
+            runAsNonRoot: true
+            # O Dockerfile do upstream usa USER 10001:10001 (numérico).
+            runAsUser: 10001
+            runAsGroup: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tmp
+          emptyDir: {}

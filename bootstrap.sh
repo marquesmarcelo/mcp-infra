@@ -77,6 +77,7 @@ register zabbix  http://zabbix-mcp:8080/mcp  "Zabbix — monitoramento de infrae
 register wazuh   http://wazuh-mcp:3000/mcp   "Wazuh — SIEM/XDR"                         bearer "${WAZUH_MCP_API_KEY:-}"
 register rancher http://rancher-mcp:8080/mcp "Rancher — clusters Kubernetes"            none
 register glpi    http://glpi-mcp:8080/mcp    "GLPI — chamados e inventário"              bearer "${GLPI_MCP_TOKEN:-}"
+register netbox  http://netbox-mcp:8000/mcp  "NetBox — DCIM/IPAM, fonte de verdade de rede"  bearer "${NETBOX_MCP_TOKEN:-}"
 
 # Huawei Cloud: um gateway por serviço. Todos em somente-leitura por
 # construção — o servidor só registra operação GET/HEAD.

@@ -1,30 +1,32 @@
+# GERADO por k8s/prepare.sh a partir de ../../soc-n1.allowlist — NÃO EDITE.
+# Edite o da raiz e rode ./k8s/prepare.sh de novo.
 # soc-n1 — tools expostas ao perfil de triagem (somente leitura).
 # Rascunho gerado por heurística. REVISE: uma linha por tool.
 # Remova o que não deve estar aqui e rode ./bootstrap.sh de novo.
 # Apague este arquivo para regerar o rascunho do zero.
-# glpi-ticket-create é exceção deliberada: abrir chamado a partir de um
-# alerta é triagem. O bootstrap vai listá-la como 'parece ESCRITA' a cada
-# execução — é esse o aviso, não um erro.
-# Huawei Cloud: um glob por serviço. Cada servidor já sobe em
-# somente-leitura (HUAWEI_MCP_READ_ONLY=true), e o glob só alcança o que a
-# heurística considera leitura — então nem uma virada de postura no
-# servidor nem um nome novo do upstream abrem escrita para a triagem.
-# Para curar de verdade, troque o glob pelos nomes que interessam.
 glpi-asset-get
 glpi-asset-search
+glpi-asset-update
 glpi-entity-list
 glpi-field-catalog-list
 glpi-group-list
+glpi-item-create
 glpi-item-get
 glpi-item-search
+glpi-item-update
 glpi-itil-search
 glpi-kb-get
 glpi-kb-search
 glpi-session-info-get
+glpi-ticket-assign
 glpi-ticket-create
+glpi-ticket-followup-add
 glpi-ticket-get
 glpi-ticket-search
+glpi-ticket-solution-add
+glpi-ticket-task-add
 glpi-ticket-timeline-list
+glpi-ticket-update
 glpi-user-get
 glpi-user-search
 huawei-cce-*
@@ -36,6 +38,11 @@ huawei-evs-*
 huawei-lts-*
 huawei-swr-*
 huawei-vpc-*
+netbox-netbox-get-available-prefixes
+netbox-netbox-get-changelogs
+netbox-netbox-get-object-by-id
+netbox-netbox-get-objects
+netbox-netbox-search-objects
 rancher-fleet-bundle-list
 rancher-fleet-cluster-list
 rancher-fleet-drift-detect

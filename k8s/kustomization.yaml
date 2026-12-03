@@ -16,6 +16,7 @@ resources:
 - 50-bootstrap-job.yaml
 - 35-ragflow.yaml
 - 36-mcp-openvas.yaml
+- 37-mcp-netbox.yaml
 configMapGenerator:
 - name: mcp-bootstrap-scripts
   files:

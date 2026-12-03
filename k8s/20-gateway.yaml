@@ -22,6 +22,15 @@ data:
   PLATFORM_ADMIN_FULL_NAME: "Platform Administrator"
   BASIC_AUTH_USER: "admin"
 
+  # LLM Chat: o padrão do upstream é 300s (5 min) e é um timeout de INATIVIDADE.
+  # O mesmo valor governa a chave de posse da sessão E a config do usuário
+  # (modelo, credencial) guardada no Redis — e, expirada a config, nem o
+  # takeover entre workers consegue reconstruir a sessão. Os 300s existem para
+  # um worker morto largar a posse, não para limitar uso interativo.
+  LLMCHAT_SESSION_TTL: "3600"
+  LLMCHAT_CHAT_HISTORY_TTL: "86400"
+  LLMCHAT_CHAT_HISTORY_MAX_MESSAGES: "200"
+
   MCPGATEWAY_UI_ENABLED: "true"
   MCPGATEWAY_ADMIN_API_ENABLED: "true"
   SECURE_COOKIES: "true"                # atrás de TLS no Ingress

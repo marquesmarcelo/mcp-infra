@@ -33,6 +33,8 @@ spec:
               valueFrom: {secretKeyRef: {name: mcp-wazuh-secrets, key: MCP_API_KEY}}
             - name: GLPI_MCP_TOKEN
               valueFrom: {secretKeyRef: {name: mcp-glpi-secrets, key: GLPI_MCP_TOKEN}}
+            - name: NETBOX_MCP_TOKEN
+              valueFrom: {secretKeyRef: {name: mcp-netbox-secrets, key: MCP_AUTH_TOKEN}}
             - name: HUAWEI_MCP_TOKEN
               valueFrom: {secretKeyRef: {name: mcp-huawei-secrets, key: HUAWEI_MCP_TOKEN}}
           volumeMounts:

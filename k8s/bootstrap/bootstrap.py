@@ -11,6 +11,7 @@ Variáveis esperadas:
   ZABBIX_MCP_TOKEN       bearer do zabbix-mcp
   WAZUH_MCP_API_KEY      API key do wazuh-mcp (usada direto como bearer)
   GLPI_MCP_TOKEN         bearer do glpi-mcp
+  NETBOX_MCP_TOKEN       bearer do netbox-mcp
   HUAWEI_MCP_TOKEN       bearer dos servidores da Huawei
 """
 import json, os, shutil, subprocess, sys, time, urllib.error, urllib.request
@@ -113,6 +114,7 @@ def main():
     register(tok, "wazuh",   "http://wazuh-mcp:3000/mcp",   "Wazuh — SIEM/XDR", os.environ.get("WAZUH_MCP_API_KEY"))
     register(tok, "rancher", "http://rancher-mcp:8080/mcp", "Rancher — clusters Kubernetes")
     register(tok, "glpi",    "http://glpi-mcp:8080/mcp",    "GLPI — chamados e inventário", os.environ.get("GLPI_MCP_TOKEN"))
+    register(tok, "netbox",  "http://netbox-mcp:8000/mcp",  "NetBox — DCIM/IPAM, fonte de verdade de rede", os.environ.get("NETBOX_MCP_TOKEN"))
 
     # Huawei Cloud: um gateway por serviço, todos somente-leitura por construção.
     hw = os.environ.get("HUAWEI_MCP_TOKEN")

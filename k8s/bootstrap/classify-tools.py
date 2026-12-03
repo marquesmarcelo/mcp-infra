@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# GERADO por k8s/prepare.sh a partir de ../../classify-tools.py — NÃO EDITE.
+# Edite o da raiz e rode ./k8s/prepare.sh de novo.
 """
 Classifica as tools federadas em leitura x escrita para montar o perfil soc-n1.
 
@@ -77,6 +79,13 @@ def is_write(name: str, gateway: str = "") -> bool:
     if not seg:
         return True                                        # na dúvida, escreve
 
+    # Exceção por gateway: no GLPI o perfil de triagem PODE escrever —
+    # comentar, registrar solução, atribuir. É a ferramenta de trabalho do
+    # analista, não um sistema onde escrita muda produção. Remoção continua
+    # fora, aqui e em qualquer lugar.
+    if gateway.lower() in WRITE_ALLOWED_GATEWAYS and not DESTRUCTIVE.search(name):
+        return False
+
     # Prefixo de domínio aplicado pelo próprio servidor: glpi_delete_ticket,
     # wazuh_get_alerts. Ele empurra o verbo para o meio e faz `delete` passar
     # por leitura. O slug do gateway já vem no payload, então não é preciso
@@ -150,6 +159,16 @@ if "--self-test" in sys.argv:
     print(f"{len(todos) - len(falhas)}/{len(todos)} casos ok")
     sys.exit(1 if falhas else 0)
 
+# Exceção deliberada: no GLPI o perfil de triagem PODE escrever — comentar,
+# registrar solução, atribuir. É a ferramenta de trabalho do analista, não um
+# sistema de infraestrutura onde escrita significa mudar produção.
+# Continua valendo para o resto: Zabbix, Wazuh, Rancher e RAGFlow seguem
+# somente leitura no soc-n1.
+WRITE_ALLOWED_GATEWAYS = {"glpi"}
+
+# Nem tudo do GLPI entra: remoção continua fora, em qualquer gateway.
+DESTRUCTIVE = re.compile(r"(^|[_\-])(delete|remove|purge|drop|destroy)([_\-]|$)", re.I)
+
 tools = json.load(sys.stdin)
 for t in tools:
     t["_orig"] = t.get("originalName") or t.get("name") or ""
@@ -214,4 +233,6 @@ print(json.dumps({
                            if t["name"] in ro_names and not t["_write"]
                            and RISKY_DESC.search(t.get("description") or "")),
     "excluded": sorted(t["name"] for t in tools if t["name"] not in ro_names),
+    # Escrita admitida no soc-n1 por exceção de gateway — audite esta lista.
+    "write_exempt": sorted(t["name"] for t in tools if t.get("_exempt")),
 }))

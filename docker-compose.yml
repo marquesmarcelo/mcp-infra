@@ -8,10 +8,11 @@
 #                              ──► wazuh-mcp   :3000/mcp
 #                              ──► rancher-mcp :8080/mcp
 #                              ──► glpi-mcp    :8080/mcp
+#                              ──► netbox-mcp  :8000/mcp
 #                              ──► huawei-<svc> :8080/mcp  (9 serviços)
 #
 # Os MCP servers NÃO publicam porta no host: só existem na rede interna
-# `mcp-internal`. As credenciais de Zabbix/Wazuh/Rancher/GLPI ficam em cada
+# `mcp-internal`. As credenciais de Zabbix/Wazuh/Rancher/GLPI/NetBox ficam em cada
 # server, nunca no gateway.
 #
 #   cp .env.example .env && $EDITOR .env
@@ -109,6 +110,12 @@ services:
       MCPGATEWAY_UI_ENABLED: "true"
       MCPGATEWAY_ADMIN_API_ENABLED: "true"
       SECURE_COOKIES: ${SECURE_COOKIES:-false}   # true quando estiver atrás de HTTPS
+      # LLM Chat: padrão do upstream é 300s (5 min) de INATIVIDADE, e o mesmo
+      # valor expira a config do usuário no Redis — perdida ela, a sessão não
+      # é reconstruída nem por outro worker.
+      LLMCHAT_SESSION_TTL: ${LLMCHAT_SESSION_TTL:-3600}
+      LLMCHAT_CHAT_HISTORY_TTL: ${LLMCHAT_CHAT_HISTORY_TTL:-86400}
+      LLMCHAT_CHAT_HISTORY_MAX_MESSAGES: ${LLMCHAT_CHAT_HISTORY_MAX_MESSAGES:-200}
 
       # SSRF: proteção continua ligada; abrimos exceção apenas para a rede
       # interna onde vivem os MCP servers. Formato JSON (pydantic-settings).
@@ -296,6 +303,36 @@ services:
       retries: 3
       start_period: 15s
 
+  netbox-mcp:
+    # Imagem OFICIAL da NetBox Labs — não há fork nem patch nosso, por isso
+    # não entra no build-push.sh (só na lista de espelhamento, com --mirror).
+    # Assinada com cosign e com SLSA provenance; pinada por versão de propósito:
+    # `latest` muda sem aviso.
+    image: netboxlabs/netbox-mcp-server:1.5.0
+    container_name: netbox-mcp
+    restart: unless-stopped
+    networks: [mcp-internal]
+    environment:
+      NETBOX_URL: ${NETBOX_URL:?defina NETBOX_URL no .env}
+      # Token de leitura do NetBox ("Write enabled" desmarcado na origem).
+      NETBOX_TOKEN: ${NETBOX_TOKEN:?defina NETBOX_TOKEN no .env}
+      # Bearer entre gateway e netbox-mcp. Obrigatório: sem ele o transporte
+      # HTTP não tem autenticação nenhuma.
+      MCP_AUTH_TOKEN: ${NETBOX_MCP_TOKEN:?defina NETBOX_MCP_TOKEN no .env}
+      VERIFY_SSL: ${NETBOX_VERIFY_SSL:-true}
+      # stdio não funciona em container; o gateway federa /mcp por HTTP.
+      TRANSPORT: http
+      HOST: 0.0.0.0
+      PORT: 8000
+      LOG_LEVEL: ${NETBOX_LOG_LEVEL:-INFO}
+    # Sem healthcheck: este servidor não expõe endpoint de health sem
+    # credencial — o único caminho é /mcp, que responde 401 sem o bearer e 503
+    # quando o NetBox está inalcançável. Um check em /mcp reprovaria sempre, ou
+    # reiniciaria o container toda vez que o NetBox caísse. No k8s o
+    # 37-mcp-netbox.yaml usa probe de TCP pela mesma razão.
+    # read-only por construção: não existe tool de escrita no código do
+    # upstream, então não há par READ_ONLY/ALLOW_* como no glpi-mcp.
+
   # ─────────────────────────────────────────────────────────────────────────
   # Huawei Cloud — uma imagem, um container por serviço.
   #
@@ -309,7 +346,7 @@ services:
   # ─────────────────────────────────────────────────────────────────────────
 
   huawei-ecs:                      # computação — instâncias, flavors, grupos
-    profiles: [\"huawei\"]
+    profiles: ["huawei"]
     <<: *huawei-base
     container_name: huawei-ecs
     environment:
@@ -317,7 +354,7 @@ services:
       HUAWEI_MCP_SERVICE: ecs
 
   huawei-evs:                      # disco — volumes e snapshots
-    profiles: [\"huawei\"]
+    profiles: ["huawei"]
     <<: *huawei-base
     container_name: huawei-evs
     environment:
@@ -325,7 +362,7 @@ services:
       HUAWEI_MCP_SERVICE: evs
 
   huawei-vpc:                      # rede — VPCs, subnets, security groups
-    profiles: [\"huawei\"]
+    profiles: ["huawei"]
     <<: *huawei-base
     container_name: huawei-vpc
     environment:
@@ -333,7 +370,7 @@ services:
       HUAWEI_MCP_SERVICE: vpc
 
   huawei-eip:                      # IPs elásticos e bandwidth
-    profiles: [\"huawei\"]
+    profiles: ["huawei"]
     <<: *huawei-base
     container_name: huawei-eip
     environment:
@@ -341,7 +378,7 @@ services:
       HUAWEI_MCP_SERVICE: eip
 
   huawei-elb:                      # balanceadores de carga
-    profiles: [\"huawei\"]
+    profiles: ["huawei"]
     <<: *huawei-base
     container_name: huawei-elb
     environment:
@@ -349,7 +386,7 @@ services:
       HUAWEI_MCP_SERVICE: elb
 
   huawei-cce:                      # Kubernetes gerenciado
-    profiles: [\"huawei\"]
+    profiles: ["huawei"]
     <<: *huawei-base
     container_name: huawei-cce
     environment:
@@ -357,7 +394,7 @@ services:
       HUAWEI_MCP_SERVICE: cce
 
   huawei-swr:                      # registry de imagens
-    profiles: [\"huawei\"]
+    profiles: ["huawei"]
     <<: *huawei-base
     container_name: huawei-swr
     environment:
@@ -365,7 +402,7 @@ services:
       HUAWEI_MCP_SERVICE: swr
 
   huawei-ces:                      # métricas (Cloud Eye)
-    profiles: [\"huawei\"]
+    profiles: ["huawei"]
     <<: *huawei-base
     container_name: huawei-ces
     environment:
@@ -373,7 +410,7 @@ services:
       HUAWEI_MCP_SERVICE: ces
 
   huawei-lts:                      # logs (Log Tank Service)
-    profiles: [\"huawei\"]
+    profiles: ["huawei"]
     <<: *huawei-base
     container_name: huawei-lts
     environment:

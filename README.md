@@ -11,11 +11,13 @@ Cliente (Claude Code / IDE / agente SOC)
    (RBAC,   ──► wazuh-mcp    :3000/mcp  ──► Wazuh Manager
    auditoria,──► rancher-mcp  :8080/mcp  ──► Rancher / Steve
    rate limit)──► glpi-mcp    :8080/mcp  ──► GLPI (chamados, inventário)
+            ──► netbox-mcp  :8000/mcp  ──► NetBox (DCIM/IPAM)
             ──► huawei-<svc>:8080/mcp  ──► Huawei Cloud (9 serviços)
 ```
 
 Os MCP servers **não publicam porta no host** — vivem só na rede
-`mcp-internal`. As credenciais de Zabbix/Wazuh/Rancher/GLPI ficam em cada
+`mcp-internal`. As credenciais de Zabbix/Wazuh/Rancher/GLPI/NetBox ficam em
+cada
 server; o gateway conhece apenas identidade de usuário. Se o endpoint do
 gateway vazar, o raio de alcance continua limitado ao que o perfil daquele
 usuário expõe.
@@ -38,11 +40,19 @@ Projetos usados, com os commits em que esta infra foi validada:
 | Wazuh | [gensecaihq/Wazuh-MCP-Server](https://github.com/gensecaihq/Wazuh-MCP-Server) | MIT | `2ce080a` | `0001`, `0002` |
 | Rancher | [mrostamii/rancher-mcp-server](https://github.com/mrostamii/rancher-mcp-server) | Apache-2.0 | `a2ccf84` (main) | — |
 | Huawei Cloud | [huaweicloud-samples/iaas-mcp-server](https://github.com/huaweicloud-samples/iaas-mcp-server) | Apache-2.0 | `034d0aa` | `0003` |
+| NetBox | [netboxlabs/netbox-mcp-server](https://github.com/netboxlabs/netbox-mcp-server) | Apache-2.0 | imagem `1.5.0` | — |
 | OpenVAS | [CyberSecAuto-Labs/OpenVAS-MCP](https://github.com/CyberSecAuto-Labs/OpenVAS-MCP) | Apache-2.0 | `f39db27` (main) | — |
 | RAGFlow | [infiniflow/ragflow](https://github.com/infiniflow/ragflow) | Apache-2.0 | `7cb4e30` (main) | — |
 
 O GLPI MCP server (`glpi-mcp-server/`) é desenvolvido neste repositório e vai
 versionado normalmente.
+
+O **NetBox MCP também não é clonado**: a NetBox Labs publica imagem oficial
+multi-arch no Docker Hub a cada release, assinada com cosign e com SLSA
+provenance. Não passa pelo `build-push.sh` (só pela lista de `--mirror`, caso os
+nós não alcancem o Docker Hub) e não precisou de patch: ao contrário de Wazuh e
+Huawei, já traz bearer próprio (`MCP_AUTH_TOKEN`) e é read-only por construção —
+não há tool de escrita no código, nada a destravar.
 
 O ContextForge **não é clonado** — roda como imagem (`ghcr.io/ibm/mcp-context-forge`),
 e toda a configuração dele está versionada aqui: serviço no [docker-compose.yml](docker-compose.yml),
